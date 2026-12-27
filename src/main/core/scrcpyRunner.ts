@@ -36,6 +36,15 @@ export class ScrcpyRunner extends EventEmitter {
         this.deps.onLog(line, 'scrcpy')
         if (stream === 'err') this.checkKnownErrors(line)
       },
+      onError: err => {
+        const missing = /ENOENT/.test(err.message)
+        this.deps.onStatus(this.patch({
+          scrcpy: 'error',
+          message: missing
+            ? 'scrcpy.exe tidak ditemukan di folder instalasi. Pasang MirrorCast 0.2.2 atau lebih baru (instalasi lama kehilangan scrcpy).'
+            : `gagal menjalankan scrcpy: ${err.message}`
+        }))
+      },
       onExit: code => {
         this.proc = null
         if (this.userStopped) {

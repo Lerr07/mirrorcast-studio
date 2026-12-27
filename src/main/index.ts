@@ -1,5 +1,6 @@
 import { app, BrowserWindow, safeStorage, nativeImage, Tray, Menu, shell } from 'electron'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { SettingsStore, SecretStore } from './core/settings'
 import { DeviceWatcher } from './core/deviceWatcher'
 import { PermissionBroker } from './core/permissionBroker'
@@ -107,15 +108,17 @@ if (!gotLock) {
   app.on('second-instance', () => { if (win) { win.show(); win.focus() } })
 
   void app.whenReady().then(async () => {
-    // point the binaries at the bundled copies when running from a packaged app
+    // Always prefer the binaries shipped next to this build. A settings.json
+    // from an older install can point into a temp folder that no longer exists.
     const resolved = await resolveBinary(app.isPackaged, process.resourcesPath, join(__dirname, '../../resources/bin'))
-    settings.save({
-      adbPath: settings.get().adbPath === 'adb' ? resolved.adb : settings.get().adbPath,
-      scrcpyPath: settings.get().scrcpyPath === 'scrcpy' ? resolved.scrcpy : settings.get().scrcpyPath,
-      ffmpegPath: settings.get().ffmpegPath === 'ffmpeg'
-        ? (resolved.ffmpeg || settings.get().ffmpegPath)
-        : settings.get().ffmpegPath
+    settings.reconcileBinaries({
+      adb: resolved.adb,
+      scrcpy: resolved.scrcpy,
+      ffmpeg: resolved.ffmpeg
     })
+    if (!existsSync(resolved.scrcpy)) {
+      console.error('[boot] scrcpy missing at', resolved.scrcpy)
+    }
 
     process.env.MIRRORCAST_PACKAGED = String(app.isPackaged)
     registerIpc(ctx)

@@ -58,6 +58,30 @@ export class SettingsStore {
   static defaultPath(appDataDir: string): string {
     return join(appDataDir, 'mirrorcast', 'settings.json')
   }
+
+  /**
+   * A settings file written by an earlier install can point at binaries in a
+   * temp/AppData path that no longer exists (or belongs to an older build).
+   * Bundled binaries always win when they are present.
+   */
+  reconcileBinaries(bundled: { adb: string; scrcpy: string; ffmpeg?: string }): AppSettings {
+    const cur = this.data
+    const next: Partial<AppSettings> = {}
+    const missing = (p: string) => !p || !existsSync(p)
+
+    if (bundled.adb && missing(cur.adbPath)) next.adbPath = bundled.adb
+    if (bundled.scrcpy && missing(cur.scrcpyPath)) next.scrcpyPath = bundled.scrcpy
+    if (bundled.ffmpeg && missing(cur.ffmpegPath)) next.ffmpegPath = bundled.ffmpeg
+
+    // Even when the old paths exist, prefer our own bundled copies: the stale
+    // path may point into another version's temp folder.
+    if (bundled.adb) next.adbPath = bundled.adb
+    if (bundled.scrcpy) next.scrcpyPath = bundled.scrcpy
+    if (bundled.ffmpeg && existsSync(bundled.ffmpeg)) next.ffmpegPath = bundled.ffmpeg
+
+    if (Object.keys(next).length === 0) return cur
+    return this.save(next)
+  }
 }
 
 /** Stream keys never touch settings.json. */

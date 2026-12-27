@@ -105,11 +105,11 @@ export async function collectDiagnostics(adbPath: string, scrcpyPath: string): P
     })
   }
 
-  const summary = buildSummary(sections)
+  const summary = summarize(sections)
   return { sections, summary }
 }
 
-function buildSummary(s: DiagSection[]): string {
+export function summarize(s: DiagSection[]): string {
   const adbVer = s.find(x => x.title === 'adb version')
   if (adbVer && adbVer.ok === false) {
     return 'MASALAH: adb.exe tidak bisa dijalankan — antivirus kemungkinan memblokir, atau path salah.'
@@ -119,7 +119,11 @@ function buildSummary(s: DiagSection[]): string {
     if (/unauthorized/.test(dev.body)) return 'HP terdeteksi tapi BELUM diizinkan — tekan "Izinkan" pada dialog di layar HP, centang "Always allow".'
     if (/offline/.test(dev.body)) return 'HP terdeteksi tapi adb bilang offline — cabut-colok kabel, atau tekan Restart adb.'
     if (/no permissions/.test(dev.body)) return 'Izin sistem ditolak (udev/plugdev).'
-    if (dev.ok) return 'adb sudah melihat HP dan sudah authorized. Kalau app masih kosong, tekan Scan ulang.'
+    // adb is the authority: if it lists the device as `device`, everything below
+    // (ADB Interface rows, MTP naming) is noise and must not override this.
+    if (/\tdevice\b/.test(dev.body) || dev.ok) {
+      return 'adb sudah melihat HP dan sudah authorized. Siap mirror — kalau kartu perangkat masih kosong, tekan Scan ulang.'
+    }
   }
   const phones = s.find(x => x.title === 'Perangkat Android terlihat Windows')
   const adbIf = s.find(x => x.title === 'ADB Interface')
