@@ -6,8 +6,10 @@ GUI desktop untuk [scrcpy](https://github.com/Genymobile/scrcpy): colok HP, izin
 
 Halaman rilis: **https://github.com/Lerr07/mirrorcast-studio/releases**
 
-- **Windows** — `MirrorCast-Studio-0.1.0-win-x64.exe` (installer NSIS, x64). Semua yang dibutuhkan sudah di dalamnya: adb, scrcpy + scrcpy-server, ffmpeg.
-- **Linux** — `MirrorCast-Studio-0.1.0-linux-x86_64.AppImage` (chmod +x lalu jalankan).
+- **Windows** — `MirrorCast-Studio-0.1.2-win-x64.exe` (installer NSIS, x64). Semua yang dibutuhkan sudah di dalamnya: adb, scrcpy + scrcpy-server, ffmpeg.
+- **Linux** — `MirrorCast-Studio-0.1.2-linux-x86_64.AppImage` (chmod +x lalu jalankan).
+
+Kalau HP tidak muncul di tab Device, buka tab **Device** → **Jalankan Diagnosa**. Panel itu memeriksa env, adb, ADB Interface, dan driver Windows, lalu memberi tahu persis di tahap mana rantainya putus.
 
 Installer Windows belum ditandatangani secara komersial, jadi SmartScreen/antivirus bisa memberi peringatan pertama kali ("More info" → "Run anyway"). Itu normal untuk build tanpa sertifikat code signing.
 
