@@ -10,6 +10,9 @@ export class DeviceWatcher extends EventEmitter {
   private last = new Map<string, DeviceInfo>()
   private running = false
   private intervalMs = 2000
+  private lastError: string | null = null
+
+  lastAdbError(): string | null { return this.lastError }
 
   constructor(private getAdbPath: () => string) { super() }
 
@@ -30,7 +33,18 @@ export class DeviceWatcher extends EventEmitter {
     if (this.running) return this.devices()
     this.running = true
     try {
-      const res = await run(this.getAdbPath(), ['devices', '-l'], 5000)
+      const res = await run(this.getAdbPath(), ['devices', '-l'], 6000)
+      const failed = res.code !== 0 || (!res.stdout.includes('List of devices') && res.stderr.trim().length > 0)
+      if (failed) {
+        const msg = (res.stderr || res.stdout).trim() || `adb exit ${res.code}`
+        if (this.lastError !== msg) {
+          this.lastError = msg
+          this.emit('error', msg)
+        }
+      } else if (this.lastError) {
+        this.lastError = null
+        this.emit('error', null)
+      }
       const list = res.code === 0 ? parseAdbDevices(res.stdout) : []
       this.reconcile(list)
       // speed up polling while somebody is stuck on the permission dialog

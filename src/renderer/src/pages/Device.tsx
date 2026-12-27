@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../store'
+import DiagPanel from '../components/DiagPanel'
 
 export default function Device() {
   const { devices, selected, setSelected, refresh, toastMsg, permission } = useApp()
@@ -31,6 +32,8 @@ export default function Device() {
         </div>
         {permission && permission.gate !== 'none' && <div className="small" style={{ marginTop: 8 }}>{permission.detail}</div>}
       </div>
+
+      <DiagPanel />
 
       <div className="card">
         <h3>Pairing Wireless (Android 11+)</h3>

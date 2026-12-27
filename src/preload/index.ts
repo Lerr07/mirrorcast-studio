@@ -48,7 +48,13 @@ const api = {
   logs: {
     clear: () => ipcRenderer.invoke('logs:clear'),
     onLine: (cb: (l: any) => void) => on('log:line', cb)
-  }
+  },
+  diag: {
+    run: () => ipcRenderer.invoke('diag:run'),
+    openLogs: () => ipcRenderer.invoke('diag:openLogs'),
+    onAdbError: (cb: (msg: string | null) => void) => on('adb:error', cb)
+  },
+  version: () => ipcRenderer.invoke('app:version')
 }
 
 contextBridge.exposeInMainWorld('mc', api)

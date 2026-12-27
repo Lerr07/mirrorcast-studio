@@ -1,4 +1,4 @@
-import { ipcMain, Notification, BrowserWindow } from 'electron'
+import { ipcMain, Notification, BrowserWindow, app } from 'electron'
 import type { AppSettings, DeviceInfo, Profile, SessionStatus, StreamSettings } from '../shared/types'
 import { DeviceWatcher } from './core/deviceWatcher'
 import { PermissionBroker, explainDevice } from './core/permissionBroker'
@@ -8,6 +8,7 @@ import { SettingsStore, SecretStore } from './core/settings'
 import { probeEncoders } from './core/ffmpegProbe'
 import { listV4l2Devices } from './core/v4l2'
 import { listDshowDevices, pickVirtualCam, pickLoopbackAudio } from './core/sinks'
+import { collectDiagnostics } from './core/diagnostics'
 
 export interface Ctx {
   getWindow: () => BrowserWindow | null
@@ -23,6 +24,7 @@ export interface Ctx {
     encoderNote: string
     status: SessionStatus
     logs: Array<{ t: number; source: string; line: string }>
+    adbError?: string
   }
 }
 
@@ -55,6 +57,12 @@ export function registerIpc(ctx: Ctx): void {
   })
 
   // device events → UI + OS notification ("pemberitahuan perizinan" saat HP dicolok)
+  ctx.watcher.on('error', (msg: string | null) => {
+    ctx.state.adbError = msg ?? undefined
+    if (msg) log(`[adb] ${msg}`, 'app')
+    send('adb:error', msg)
+  })
+
   ctx.watcher.on('added', (d: DeviceInfo) => {
     send('device:list', ctx.watcher.devices())
     if (d.state === 'ready') notify('HP terhubung', `${d.model ?? d.serial} siap di-mirror.`)
@@ -196,5 +204,21 @@ export function registerIpc(ctx: Ctx): void {
   ipcMain.handle('encoder:probe', () => probeEncoders(ctx.settings.get().ffmpegPath))
 
   ipcMain.handle('logs:clear', () => { ctx.state.logs = []; return true })
+
+  ipcMain.handle('diag:run', async () => {
+    const s = ctx.settings.get()
+    const report = await collectDiagnostics(s.adbPath, s.scrcpyPath)
+    log(`[diag] ${report.summary}`, 'app')
+    return report
+  })
+
+  ipcMain.handle('diag:openLogs', async () => {
+    const { shell } = await import('electron')
+    const dir = app.getPath('userData')
+    await shell.openPath(dir)
+    return dir
+  })
+
+  ipcMain.handle('app:version', () => app.getVersion())
 }
 

@@ -125,6 +125,13 @@ if (!gotLock) {
     if (process.env.MC_SHOT) {
       const delay = Number(process.env.MC_SHOT_DELAY ?? 3500)
       setTimeout(async () => {
+        if (process.env.MC_CLICK) {
+          try {
+            await win!.webContents.executeJavaScript(
+              `[...document.querySelectorAll('${process.env.MC_CLICK}')].forEach(e=>e.dispatchEvent(new MouseEvent('click',{bubbles:true})))`)
+            await new Promise(r => setTimeout(r, 900))
+          } catch (e) { console.error('click failed', e) }
+        }
         try {
           const img = await win!.webContents.capturePage()
           const { writeFileSync } = await import('node:fs')

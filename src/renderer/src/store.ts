@@ -24,6 +24,9 @@ interface State {
   hasSecret: boolean
   secretMask: string | null
   toast: string | null
+  adbError: string | null
+  diag: { sections: Array<{ title: string; ok: boolean | null; body: string }>; summary: string } | null
+  diagBusy: boolean
 
   init: () => Promise<void>
   setProfile: (p: Profile) => void
@@ -49,6 +52,9 @@ export const useApp = create<State>((set, get) => ({
   hasSecret: false,
   secretMask: null,
   toast: null,
+  adbError: null,
+  diag: null,
+  diagBusy: false,
 
   init: async () => {
     const boot = await (window as any).mc.bootstrap()
@@ -76,6 +82,7 @@ export const useApp = create<State>((set, get) => ({
     api.session.onStatus((s: SessionStatus) => set({ status: s }))
     api.logs.onLine((l: LogItem) => set({ logs: [...get().logs.slice(-700), l] }))
     api.settings.onChange((s: AppSettings) => set({ settings: s, hasSecret: Boolean(s.stream.secretRef) }))
+    api.diag.onAdbError((msg: string | null) => set({ adbError: msg }))
     const first = boot.devices.find((d: DeviceInfo) => d.state === 'ready') ?? boot.devices[0]
     if (first) { set({ selected: first.serial }); void api.devices.select(first.serial).then((r: PermissionReport) => set({ permission: r })) }
     else set({ permission: null })
