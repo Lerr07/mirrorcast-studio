@@ -1,0 +1,55 @@
+import { contextBridge, ipcRenderer } from 'electron'
+
+const on = (channel: string, cb: (...a: any[]) => void) => {
+  const listener = (_e: unknown, ...args: any[]) => cb(...args)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api = {
+  bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
+  devices: {
+    refresh: () => ipcRenderer.invoke('devices:refresh'),
+    select: (serial: string) => ipcRenderer.invoke('devices:select', serial),
+    onList: (cb: (d: any) => void) => on('device:list', cb),
+    onDetail: (cb: (d: any) => void) => on('device:detail', cb)
+  },
+  permission: {
+    openDevSettings: () => ipcRenderer.invoke('permission:openDevSettings'),
+    retry: () => ipcRenderer.invoke('permission:retry'),
+    pair: (hostPort: string, code: string) => ipcRenderer.invoke('permission:pair', hostPort, code),
+    connect: (hostPort: string) => ipcRenderer.invoke('permission:connect', hostPort),
+    onChange: (cb: (r: any) => void) => on('permission:changed', cb)
+  },
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    save: (patch: any) => ipcRenderer.invoke('settings:save', patch),
+    onChange: (cb: (s: any) => void) => on('settings:changed', cb)
+  },
+  profile: {
+    save: (p: any) => ipcRenderer.invoke('profile:save', p),
+    remove: (id: string) => ipcRenderer.invoke('profile:delete', id)
+  },
+  session: {
+    start: (p: any, serial?: string) => ipcRenderer.invoke('session:start', p, serial),
+    stop: () => ipcRenderer.invoke('session:stop'),
+    restart: (p: any, serial?: string) => ipcRenderer.invoke('session:restart', p, serial),
+    command: () => ipcRenderer.invoke('session:command'),
+    onStatus: (cb: (s: any) => void) => on('session:status', cb)
+  },
+  stream: {
+    start: (p: any, s: any) => ipcRenderer.invoke('stream:start', p, s),
+    stop: () => ipcRenderer.invoke('stream:stop'),
+    setKey: (k: string) => ipcRenderer.invoke('stream:setKey', k),
+    onProgress: (cb: (p: any) => void) => on('stream:progress', cb)
+  },
+  record: { pick: () => ipcRenderer.invoke('record:pick') },
+  encoder: { probe: () => ipcRenderer.invoke('encoder:probe') },
+  logs: {
+    clear: () => ipcRenderer.invoke('logs:clear'),
+    onLine: (cb: (l: any) => void) => on('log:line', cb)
+  }
+}
+
+contextBridge.exposeInMainWorld('mc', api)
+export type McApi = typeof api

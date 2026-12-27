@@ -1,0 +1,113 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Fetch adb (platform-tools)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path resources/bin/windows | Out-Null
+          curl.exe -sSL -o pt.zip https://dl.google.com/android/repository/platform-tools-latest-windows.zip
+          Expand-Archive pt.zip -DestinationPath pt -Force
+          Copy-Item pt/platform-tools/adb.exe resources/bin/windows/adb.exe
+          Copy-Item pt/platform-tools/AdbWinApi.dll resources/bin/windows/ -ErrorAction SilentlyContinue
+          Copy-Item pt/platform-tools/AdbWinUsbApi.dll resources/bin/windows/ -ErrorAction SilentlyContinue
+
+      - name: Fetch scrcpy
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o scrcpy.zip https://github.com/Genymobile/scrcpy/releases/download/v3.3.3/scrcpy-win64-v3.3.3.zip
+          Expand-Archive scrcpy.zip -DestinationPath scrcpy -Force
+          Copy-Item scrcpy/scrcpy-win64-v3.3.3/* resources/bin/windows/ -Recurse -Force
+
+      - name: Fetch ffmpeg
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ff -Force
+          $bin = Get-ChildItem ff -Directory | Select-Object -First 1
+          Copy-Item "$($bin.FullName)/bin/ffmpeg.exe" resources/bin/windows/ffmpeg.exe
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+          generate_release_notes: true
+
+  linux:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Fetch scrcpy, adb, ffmpeg
+        run: |
+          mkdir -p resources/bin/linux
+          curl -sSL -o scrcpy.tgz https://github.com/Genymobile/scrcpy/releases/download/v3.3.3/scrcpy-linux-x86_64-v3.3.3.tar.gz
+          tar -xzf scrcpy.tgz -C resources/bin/linux --strip-components=1
+          curl -sSL -o pt.zip https://dl.google.com/android/repository/platform-tools-latest-linux.zip
+          unzip -q pt.zip -d pt
+          cp pt/platform-tools/adb resources/bin/linux/adb
+          curl -sSL -o ffmpeg.tgz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          tar -xJf ffmpeg.tgz
+          cp ffmpeg-*-amd64-static/ffmpeg resources/bin/linux/ffmpeg
+          chmod +x resources/bin/linux/*
+          ls -la resources/bin/linux
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --linux --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: dist/*.AppImage
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.AppImage
