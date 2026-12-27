@@ -69,10 +69,21 @@ export function hwndFromBuffer(buf: Buffer): bigint {
  * BigInt with a Number literal and throws "Cannot mix BigInt and other types".
  * Every mask goes through this helper instead of being OR-ed inline.
  */
-export function withStyleBits(current: bigint, remove: number[], add: number[]): bigint {
+/** koffi returns `int64`/`uint64` as BigInt only sometimes — for small values it
+ *  hands back a plain Number, and `Number & BigInt` throws "Cannot mix BigInt and
+ *  other types". Every value crossing the FFI boundary goes through `bi()`. */
+export function bi(v: unknown): bigint {
+  if (typeof v === 'bigint') return v
+  if (typeof v === 'number') return BigInt(Math.trunc(v))
+  if (typeof v === 'string') return BigInt(v)
+  if (ArrayBuffer.isView(v)) return hwndFromBuffer(v as unknown as Buffer)
+  return 0n
+}
+
+export function withStyleBits(current: bigint | number | string, remove: number[], add: number[]): bigint {
   const clear = remove.reduce<bigint>((acc, bit) => acc | BigInt(bit), 0n)
   const set = add.reduce<bigint>((acc, bit) => acc | BigInt(bit), 0n)
-  return (current & ~clear) | set
+  return (bi(current) & ~clear) | set
 }
 
 /** SDL may append text to the title, so poll for an exact match first. */
@@ -80,8 +91,8 @@ async function waitForWindow(title: string, timeoutMs: number): Promise<bigint |
   const u = await win32()
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const h = u.FindWindowW(null, title)
-    if (h && u.IsWindow(h)) return h
+    const h = bi(u.FindWindowW(null, title))
+    if (h !== 0n && u.IsWindow(h)) return h
     await new Promise(r => setTimeout(r, 300))
   }
   return null
@@ -94,25 +105,32 @@ export async function embedWindow(opts: { parentHandle: Buffer; windowTitle: str
 }
 
 async function embedWin32({ parentHandle, windowTitle }: { parentHandle: Buffer; windowTitle: string }): Promise<EmbedResult> {
+  let step = 'init'
   try {
     const u = await win32()
     parentHwnd = hwndFromBuffer(parentHandle)
     if (!parentHwnd) return { ok: false, message: 'handle jendela induk tidak valid' }
 
-    const hwnd = await waitForWindow(windowTitle, 15000)
-    if (!hwnd) return { ok: false, message: `jendela scrcpy "${windowTitle}" tidak muncul dalam 15 detik` }
+    let step = 'find'
+    const found = await waitForWindow(windowTitle, 15000)
+    if (!found) return { ok: false, message: `jendela scrcpy "${windowTitle}" tidak muncul dalam 15 detik` }
+    const hwnd = bi(found)
 
-    const style = u.GetWindowLongPtrW(hwnd, GWL_STYLE)
+    step = 'GetWindowLongPtrW'
+    const style = bi(u.GetWindowLongPtrW(hwnd, GWL_STYLE))
+    step = 'SetWindowLongPtrW'
     u.SetWindowLongPtrW(hwnd, GWL_STYLE, withStyleBits(style, [WS_POPUP, WS_CAPTION, WS_THICKFRAME], [WS_CHILD, WS_VISIBLE]))
 
-    const oldParent = u.SetParent(hwnd, parentHwnd)
+    step = 'SetParent'
+    const oldParent = bi(u.SetParent(hwnd, parentHwnd))
+    step = 'ShowWindow'
     u.ShowWindow(hwnd, SW_SHOW)
     await resizePreview()
 
     embedded = { hwnd, oldParent }
     return { ok: true, message: 'preview tertanam di jendela aplikasi', hwnd: hwnd.toString() }
   } catch (err) {
-    return { ok: false, message: `embed gagal: ${(err as Error).message}` }
+    return { ok: false, message: `embed gagal pada langkah ${step}: ${(err as Error).message}` }
   }
 }
 
@@ -143,7 +161,7 @@ export async function detachWindow(): Promise<{ ok: boolean; message: string }> 
   try {
     if (process.platform === 'win32') {
       const u = await win32()
-      const style = u.GetWindowLongPtrW(embedded.hwnd, GWL_STYLE)
+      const style = bi(u.GetWindowLongPtrW(embedded.hwnd, GWL_STYLE))
       u.SetWindowLongPtrW(embedded.hwnd, GWL_STYLE, withStyleBits(style, [WS_CHILD], [WS_POPUP, WS_CAPTION, WS_THICKFRAME]))
       u.SetParent(embedded.hwnd, embedded.oldParent)
     } else if (embedded.x11Id) {
