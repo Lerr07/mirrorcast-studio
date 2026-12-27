@@ -54,7 +54,13 @@ const api = {
     openLogs: () => ipcRenderer.invoke('diag:openLogs'),
     onAdbError: (cb: (msg: string | null) => void) => on('adb:error', cb)
   },
-  version: () => ipcRenderer.invoke('app:version')
+  version: () => ipcRenderer.invoke('app:version'),
+  log: (source: string, line: string) => ipcRenderer.invoke('log:renderer', source, line),
+  preview: {
+    attach: (title: string) => ipcRenderer.invoke('preview:attach', title),
+    detach: () => ipcRenderer.invoke('preview:detach'),
+    info: () => ipcRenderer.invoke('preview:info')
+  }
 }
 
 contextBridge.exposeInMainWorld('mc', api)

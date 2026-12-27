@@ -15,6 +15,13 @@ Installer Windows belum ditandatangani secara komersial, jadi SmartScreen/antivi
 
 Windows butuh: driver ADB terpasang (biasanya otomatis) dan **OBS Studio** kalau mau live streaming (untuk OBS Virtual Camera).
 
+## Preview tertanam
+
+Di Windows, jendela scrcpy ditanam langsung ke panel preview aplikasi (Win32 `SetParent`),
+jadi tidak ada jendela terpisah. Tombol **Lepas preview** mengembalikannya ke jendela sendiri.
+Di Linux hanya jalan di X11 (butuh `xdotool`); di Wayland dan macOS preview tetap terpisah
+karena OS tidak mengizinkan reparent jendela.
+
 ## Fitur
 
 - Deteksi HP otomatis (USB & wireless) dengan panduan izin 3 langkah: aktifkan USB Debugging → tekan "Izinkan" pada dialog RSA di HP → siap.

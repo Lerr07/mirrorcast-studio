@@ -81,6 +81,9 @@ function createWindow(): void {
     void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 
+  win.on('resize', () => {
+    void import('./core/embedder').then(m => m.resizePreview())
+  })
   win.on('closed', () => { win = null })
   win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
 }
@@ -114,6 +117,7 @@ if (!gotLock) {
         : settings.get().ffmpegPath
     })
 
+    process.env.MIRRORCAST_PACKAGED = String(app.isPackaged)
     registerIpc(ctx)
     watcher.start()
     createWindow()
@@ -160,6 +164,12 @@ if (!gotLock) {
     }
   })
 
-  app.on('before-quit', () => { watcher.stop(); ctx.scrcpy.stop(); stream.stop(); app.exit(0) })
+  app.on('before-quit', () => {
+    void import('./core/embedder').then(m => m.detachWindow())
+    watcher.stop()
+    ctx.scrcpy.stop()
+    stream.stop()
+    setTimeout(() => app.exit(0), 120)
+  })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') { /* keep tray alive */ } })
 }

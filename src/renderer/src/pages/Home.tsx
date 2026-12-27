@@ -14,6 +14,8 @@ export default function Home() {
   const { profile, patchProfile, status, selected, devices, toastMsg, encoder } = useApp()
   const api = (window as any).mc
   const [cmd, setCmd] = useState<string>('')
+  const [embed, setEmbed] = useState<{ ok: boolean; message: string } | null>(null)
+  const [embedding, setEmbedding] = useState(false)
   const dev = devices.find(d => d.serial === selected)
   const ready = dev?.state === 'ready'
   const running = status.scrcpy === 'running'
@@ -21,6 +23,17 @@ export default function Home() {
   useEffect(() => {
     if (running) void api.session.command().then((a: string[]) => setCmd(a.join(' ')))
   }, [running, profile?.video.fps, profile?.video.maxSize])
+
+  // Attach the scrcpy window into this panel once it exists.
+  useEffect(() => {
+    if (!running || !profile) { setEmbed(null); return }
+    let cancelled = false
+    setEmbedding(true)
+    void api.preview.attach(`MirrorCast: ${profile.name}`)
+      .then((r: { ok: boolean; message: string }) => { if (!cancelled) setEmbed(r) })
+      .finally(() => { if (!cancelled) setEmbedding(false) })
+    return () => { cancelled = true }
+  }, [running, profile?.name])
 
   if (!profile) return null
   const set = <K extends keyof typeof profile>(k: K, v: (typeof profile)[K]) =>
@@ -45,11 +58,22 @@ export default function Home() {
       <div className="preview">
         <div className="hint">
           {running
-            ? 'Jendela scrcpy terbuka terpisah — di sinilah preview tertanam (fase 2: embed via setParent / v4l2 preview).'
+            ? embed?.ok
+              ? 'Preview berjalan di panel ini (jendela scrcpy ditanam).'
+              : embedding
+                ? 'Menanam preview…'
+                : embed?.message ?? 'Preview berjalan di jendela scrcpy terpisah.'
             : ready
               ? 'HP siap. Tekan Mulai Mirror untuk membuka jendela scrcpy.'
               : 'Colok HP dengan kabel data, lalu ikuti panduan izin yang muncul.'}
         </div>
+        {running && !embed?.ok && (
+          <div className="actions">
+            <button onClick={() => api.preview.detach().then(() => setEmbed({ ok: false, message: 'preview dilepas ke jendela sendiri' }))}>
+              Lepas preview
+            </button>
+          </div>
+        )}
         {running && <div className="small mono">{cmd}</div>}
       </div>
 

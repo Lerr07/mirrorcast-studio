@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { AppSettings, DeviceInfo, Profile, SessionStatus } from '../../shared/types'
+import { defaultProfile } from '../../main/config/defaults'
 
 export interface LogItem { t: number; source: string; line: string }
 export interface PermissionReport {
@@ -30,6 +31,7 @@ interface State {
 
   init: () => Promise<void>
   setProfile: (p: Profile) => void
+  resetProfile: () => void
   patchProfile: (fn: (p: Profile) => Profile, restart?: boolean) => void
   setSelected: (serial: string) => void
   refresh: () => Promise<void>
@@ -37,6 +39,24 @@ interface State {
 }
 
 const PERSIST_KEY = 'mc.profile.v1'
+
+/** Shallow-merging a saved profile breaks as soon as a nested key is added or
+ *  removed between versions — a missing `video` object used to blank the window.
+ *  Merge one level deep per section and keep the defaults for anything missing. */
+export function mergeProfile(base: Profile, saved: any): Profile {
+  const sec = <K extends keyof Profile>(k: K): Profile[K] =>
+    saved?.[k] && typeof saved[k] === 'object'
+      ? { ...(base[k] as object), ...saved[k] } as Profile[K]
+      : base[k]
+  return {
+    id: typeof saved?.id === 'string' ? saved.id : base.id,
+    name: typeof saved?.name === 'string' ? saved.name : base.name,
+    video: sec('video'),
+    audio: sec('audio'),
+    behavior: sec('behavior'),
+    record: sec('record')
+  }
+}
 
 export const useApp = create<State>((set, get) => ({
   ready: false,
@@ -58,10 +78,15 @@ export const useApp = create<State>((set, get) => ({
 
   init: async () => {
     const boot = await (window as any).mc.bootstrap()
+    const base: Profile = boot.settings?.profiles?.[0] ?? defaultProfile()
+    let profile: Profile = base
     const saved = localStorage.getItem(PERSIST_KEY)
-    let profile: Profile = boot.settings.profiles[0]
     if (saved) {
-      try { profile = { ...profile, ...JSON.parse(saved) } } catch { /* ignore corrupt */ }
+      try {
+        profile = mergeProfile(base, JSON.parse(saved))
+      } catch {
+        localStorage.removeItem(PERSIST_KEY)
+      }
     }
     set({
       ready: true,
@@ -89,6 +114,11 @@ export const useApp = create<State>((set, get) => ({
   },
 
   setProfile: (p) => { localStorage.setItem(PERSIST_KEY, JSON.stringify(p)); set({ profile: p }) },
+
+  resetProfile: () => {
+    localStorage.removeItem(PERSIST_KEY)
+    set({ profile: defaultProfile() })
+  },
 
   patchProfile: (fn, restart) => {
     const cur = get().profile

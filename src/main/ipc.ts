@@ -220,5 +220,32 @@ export function registerIpc(ctx: Ctx): void {
   })
 
   ipcMain.handle('app:version', () => app.getVersion())
+
+  ipcMain.handle('log:renderer', (_e, source: string, line: string) => {
+    log(`[renderer/${source}] ${line}`, 'app')
+    return true
+  })
+
+  ipcMain.handle('preview:attach', async (_e, title: string) => {
+    const w = ctx.getWindow()
+    if (!w) return { ok: false, message: 'window tidak ada' }
+    const { embedWindow } = await import('./core/embedder')
+    const res = await embedWindow({
+      parentHandle: w.getNativeWindowHandle(),
+      windowTitle: title
+    })
+    log(`[preview] ${res.message}`, 'app')
+    return res
+  })
+
+  ipcMain.handle('preview:detach', async () => {
+    const { detachWindow } = await import('./core/embedder')
+    return detachWindow()
+  })
+
+  ipcMain.handle('preview:info', async () => {
+    const { embedderInfo } = await import('./core/embedder')
+    return embedderInfo()
+  })
 }
 

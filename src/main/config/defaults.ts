@@ -20,6 +20,10 @@ export function defaultProfile(): Profile {
   }
 }
 
+export function defaultProfileList(): Profile[] {
+  return [defaultProfile()]
+}
+
 export function defaultSettings(): AppSettings {
   const p = defaultProfile()
   return {

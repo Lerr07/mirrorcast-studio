@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { defaultSettings } from '../config/defaults'
+import { defaultSettings, defaultProfile } from '../config/defaults'
 import type { AppSettings, Profile } from '../../shared/types'
 
 /** Tiny JSON store with atomic writes. Keeps the profile list and paths. */
@@ -14,7 +14,16 @@ export class SettingsStore {
     try {
       if (!existsSync(this.file)) return defaultSettings()
       const raw = JSON.parse(readFileSync(this.file, 'utf8'))
-      return { ...defaultSettings(), ...raw }
+      const merged: AppSettings = { ...defaultSettings(), ...raw }
+      // A settings file with an empty profile list would leave the UI with no
+      // profile at all — always keep at least one usable default.
+      if (!Array.isArray(merged.profiles) || merged.profiles.length === 0) {
+        merged.profiles = [defaultProfile()]
+      }
+      if (!merged.profiles.some(p => p.id === merged.activeProfileId)) {
+        merged.activeProfileId = merged.profiles[0].id
+      }
+      return merged
     } catch {
       return defaultSettings()
     }
