@@ -64,29 +64,44 @@ export async function collectDiagnostics(adbPath: string, scrcpyPath: string): P
   }
 
   if (isWin) {
-    const usb = await ps(
-      "Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'ADB|Android|Composite|MTP|Galaxy|Xiaomi|Redmi|Oppo|Vivo|Realme|Pixel|Huawei|Infinix|Tecno' } | " +
-      "Select-Object Status,Class,FriendlyName,InstanceId | Format-Table -AutoSize | Out-String -Width 200", adbPath)
+    const raw = await ps(
+      "Get-PnpDevice -PresentOnly | Select-Object Status,Class,FriendlyName,InstanceId | ConvertTo-Json -Compress", adbPath)
+    const all = parsePnpJson(raw)
+    const phones = all.filter(isPhone)
+    const adbIfaces = all.filter(isAdbInterface)
+
     sections.push({
-      title: 'Perangkat USB/Android terlihat Windows',
-      ok: /OK/.test(usb) || /Android|ADB/i.test(usb),
-      body: usb || '(tidak ada perangkat Android terdeteksi Windows)'
+      title: 'Perangkat Android terlihat Windows',
+      ok: phones.length > 0,
+      body: phones.length
+        ? phones.map(d => `${d.Status.padEnd(6)} ${d.FriendlyName}\n       ${d.InstanceId}`).join('\n')
+        : '(Windows tidak melihat perangkat Android sama sekali)'
     })
 
-    const unknown = await ps(
-      "Get-PnpDevice -PresentOnly -Status Error | Select-Object Class,FriendlyName,InstanceId | Format-Table -AutoSize | Out-String -Width 200", adbPath)
     sections.push({
-      title: 'Device Manager — entri bermasalah',
-      ok: unknown.trim().length === 0,
-      body: unknown.trim() || '(tidak ada entri error)'
+      title: 'ADB Interface',
+      ok: adbIfaces.length > 0,
+      body: adbIfaces.length
+        ? adbIfaces.map(d => `${d.Status.padEnd(6)} ${d.FriendlyName}\n       ${d.InstanceId}`).join('\n')
+        : '(tidak ada ADB Interface — USB debugging di HP masih mati)'
     })
 
-    const mode = await ps(
-      "Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'Android|MTP' } | Select-Object -ExpandProperty FriendlyName", adbPath)
+    const broken = all.filter(d => d.Status && d.Status !== 'OK' && isPhone(d))
+    sections.push({
+      title: 'Entri bermasalah (driver)',
+      ok: broken.length === 0,
+      body: broken.length
+        ? broken.map(d => `${d.Status} ${d.FriendlyName}\n       ${d.InstanceId}`).join('\n')
+        : '(tidak ada entri driver bermasalah untuk perangkat Android)'
+    })
+
+    const mtp = all.filter(d => /MTP|Portable Device|Android.*(Composite|Device)$/i.test(d.FriendlyName))
     sections.push({
       title: 'Mode USB HP',
-      ok: null,
-      body: mode.trim() || '(Windows tidak melihat perangkat MTP/Android sama sekali — cek kabel & mode USB di HP)'
+      ok: mtp.length > 0 ? true : null,
+      body: mtp.length
+        ? mtp.map(d => d.FriendlyName).join('\n')
+        : '(tidak terdeteksi sebagai MTP/portable device)'
     })
   }
 
@@ -95,20 +110,73 @@ export async function collectDiagnostics(adbPath: string, scrcpyPath: string): P
 }
 
 function buildSummary(s: DiagSection[]): string {
-  const body = s.map(x => `### ${x.title}\n${x.body}`).join('\n\n')
   const adbVer = s.find(x => x.title === 'adb version')
   if (adbVer && adbVer.ok === false) {
-    return 'MASALAH: adb.exe tidak bisa dijalankan. Kemungkinan antivirus memblokir atau path salah.'
+    return 'MASALAH: adb.exe tidak bisa dijalankan — antivirus kemungkinan memblokir, atau path salah.'
   }
   const dev = s.find(x => x.title === 'adb devices -l')
   if (dev) {
-    if (/unauthorized/.test(dev.body)) return 'HP terdeteksi tapi BELUM diizinkan — tekan "Izinkan" pada dialog di layar HP.'
-    if (/offline/.test(dev.body)) return 'HP terdeteksi tapi adb bilang offline — cabut-colok kabel atau restart adb server.'
+    if (/unauthorized/.test(dev.body)) return 'HP terdeteksi tapi BELUM diizinkan — tekan "Izinkan" pada dialog di layar HP, centang "Always allow".'
+    if (/offline/.test(dev.body)) return 'HP terdeteksi tapi adb bilang offline — cabut-colok kabel, atau tekan Restart adb.'
     if (/no permissions/.test(dev.body)) return 'Izin sistem ditolak (udev/plugdev).'
-    if (dev.ok) return 'adb sudah melihat device dan authorized.'
+    if (dev.ok) return 'adb sudah melihat HP dan sudah authorized. Kalau app masih kosong, tekan Scan ulang.'
   }
-  const usb = s.find(x => x.title.startsWith('Perangkat USB'))
-  if (usb && !usb.ok) return 'HP sama sekali tidak terlihat Windows — hampir pasti kabel charge-only, port USB rusak, atau driver belum terpasang.'
-  if (usb && usb.ok) return 'Windows melihat perangkat Android, tapi adb belum — biasanya driver ADB interface belum terpasang atau USB debugging masih mati.'
+  const phones = s.find(x => x.title === 'Perangkat Android terlihat Windows')
+  const adbIf = s.find(x => x.title === 'ADB Interface')
+  const broken = s.find(x => x.title.startsWith('Entri bermasalah'))
+
+  if (phones && !phones.ok) {
+    return 'HP sama sekali tidak terlihat Windows. Hampir pasti kabel charge-only, port USB bermasalah, atau HP terkunci saat dicolok.'
+  }
+  if (broken && broken.ok === false) {
+    return 'Driver Android bermasalah (ada entri error di Device Manager). Update driver lewat folder resources\\bin\\windows di instalasi MirrorCast.'
+  }
+  if (phones?.ok && adbIf && !adbIf.ok) {
+    return 'HP terlihat Windows, tapi ADB Interface tidak muncul → USB Debugging di HP masih MATI. ' +
+      'Nyalakan: Pengaturan → Tentang HP → ketuk Nomor Build 7x → Opsi Pengembang → USB Debugging. Lalu cabut-colok kabel.'
+  }
+  if (phones?.ok && adbIf?.ok) {
+    return 'ADB Interface aktif dan USB debugging nyala, tapi adb belum mendeteksi HP. Coba tekan Restart adb, lalu cek dialog izin di layar HP.'
+  }
   return 'Belum ada device yang dikenali adb.'
+}
+
+interface PnpDevice { Status: string; Class: string; FriendlyName: string; InstanceId: string }
+
+function parsePnpJson(raw: string): PnpDevice[] {
+  try {
+    const parsed = JSON.parse(raw)
+    const arr = Array.isArray(parsed) ? parsed : [parsed]
+    return arr.filter(Boolean).map((d: any) => ({
+      Status: String(d.Status ?? ''),
+      Class: String(d.Class ?? ''),
+      FriendlyName: String(d.FriendlyName ?? d.Name ?? ''),
+      InstanceId: String(d.InstanceId ?? '')
+    }))
+  } catch { return [] }
+}
+
+/** USB vendor IDs of phone makers. Matching on VID beats matching on the
+ *  marketing name (Samsung names its device "SAMSUNG Mobile USB Composite Device",
+ *  not "Android" or "MTP"). */
+const PHONE_VIDS = new Set([
+  '04E8', '18D1', '2717', '2A70', '22D9', '2D95', '12D1', '0FCE', '1004',
+  '22B8', '0BB4', '0B05', '0421', '1D45', '1EBF', '29A9', '201E', '0E8D'
+])
+
+function vidOf(instanceId: string): string | null {
+  const m = /VID_([0-9A-Fa-f]{4})/.exec(instanceId)
+  return m ? m[1].toUpperCase() : null
+}
+
+function isPhone(d: PnpDevice): boolean {
+  const vid = vidOf(d.InstanceId)
+  if (vid && PHONE_VIDS.has(vid)) return true
+  return /android|adb|galaxy|sm-\w|pixel|xiaomi|redmi|poco|oppo|vivo|realme|oneplus|huawei|honor|infinix|tecno|nokia|motorola|sony xperia|asus zenfone|portable device|mtp/i
+    .test(d.FriendlyName)
+}
+
+function isAdbInterface(d: PnpDevice): boolean {
+  if (/AndroidUsbDeviceClass/i.test(d.Class)) return true
+  return /\badb\b|android adb interface|adb interface|android composite adb/i.test(d.FriendlyName)
 }

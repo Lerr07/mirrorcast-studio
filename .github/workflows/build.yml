@@ -34,34 +34,45 @@ jobs:
           node-version: 20
           cache: npm
 
-      - name: Fetch adb (platform-tools)
+      # One script used by CI and by local dev — no drift between them.
+      - name: Fetch binaries
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path resources/bin/windows | Out-Null
-          curl.exe -sSL -o pt.zip https://dl.google.com/android/repository/platform-tools-latest-windows.zip
-          Expand-Archive pt.zip -DestinationPath pt -Force
-          Copy-Item pt/platform-tools/adb.exe resources/bin/windows/adb.exe
-          Copy-Item pt/platform-tools/AdbWinApi.dll resources/bin/windows/ -ErrorAction SilentlyContinue
-          Copy-Item pt/platform-tools/AdbWinUsbApi.dll resources/bin/windows/ -ErrorAction SilentlyContinue
+        run: ./scripts/fetch-bins.ps1
 
-      - name: Fetch scrcpy
+      # Fail here, loudly, instead of shipping an installer with no scrcpy.
+      - name: Verify binaries on disk
         shell: pwsh
         run: |
-          curl.exe -sSL -o scrcpy.zip https://github.com/Genymobile/scrcpy/releases/download/v3.3.3/scrcpy-win64-v3.3.3.zip
-          Expand-Archive scrcpy.zip -DestinationPath scrcpy -Force
-          Copy-Item scrcpy/scrcpy-win64-v3.3.3/* resources/bin/windows/ -Recurse -Force
-
-      - name: Fetch ffmpeg
-        shell: pwsh
-        run: |
-          curl.exe -sSL -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ff -Force
-          $bin = Get-ChildItem ff -Directory | Select-Object -First 1
-          Copy-Item "$($bin.FullName)/bin/ffmpeg.exe" resources/bin/windows/ffmpeg.exe
+          $must = @('adb.exe','scrcpy.exe','scrcpy-server','ffmpeg.exe')
+          $missing = @()
+          foreach ($f in $must) {
+            if (-not (Test-Path "resources/bin/windows/$f")) { $missing += $f }
+          }
+          if ($missing.Count -gt 0) {
+            Write-Error "Binaries missing: $($missing -join ', ')"
+            exit 1
+          }
+          Get-ChildItem resources/bin/windows | Select-Object Name,Length | Format-Table -AutoSize
 
       - run: npm ci
       - run: npm run build
       - run: npx electron-builder --win --publish never
+
+      # Refuse to publish an installer whose payload lacks the binaries.
+      - name: Verify installer payload
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
+          Write-Host "checking $($exe.Name)"
+          7z x -y -oextract $exe.FullName '$PLUGINSDIR/app-64.7z' | Out-Null
+          7z l extract/'$PLUGINSDIR'/app-64.7z | Out-File payload.txt
+          foreach ($f in @('scrcpy.exe','adb.exe','ffmpeg.exe','scrcpy-server')) {
+            if (-not (Select-String -Path payload.txt -Pattern ([regex]::Escape($f)) -Quiet)) {
+              Write-Error "Installer payload is missing $f"
+              exit 1
+            }
+          }
+          Write-Host 'payload verified'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -86,27 +97,26 @@ jobs:
         with:
           node-version: 20
           cache: npm
-      - name: Fetch scrcpy, adb, ffmpeg
+
+      - name: Fetch binaries
+        run: bash scripts/fetch-bins.sh
+
+      - name: Verify binaries on disk
         run: |
-          mkdir -p resources/bin/linux
-          curl -sSL -o scrcpy.tgz https://github.com/Genymobile/scrcpy/releases/download/v3.3.3/scrcpy-linux-x86_64-v3.3.3.tar.gz
-          tar -xzf scrcpy.tgz -C resources/bin/linux --strip-components=1
-          curl -sSL -o pt.zip https://dl.google.com/android/repository/platform-tools-latest-linux.zip
-          unzip -q pt.zip -d pt
-          cp pt/platform-tools/adb resources/bin/linux/adb
-          curl -sSL -o ffmpeg.txz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
-          tar -xJf ffmpeg.txz
-          cp ffmpeg-master-latest-linux64-gpl/bin/ffmpeg resources/bin/linux/ffmpeg
-          cp ffmpeg-master-latest-linux64-gpl/bin/ffprobe resources/bin/linux/ffprobe || true
-          chmod +x resources/bin/linux/*
+          for f in scrcpy scrcpy-server adb ffmpeg; do
+            test -f "resources/bin/linux/$f" || { echo "missing $f"; exit 1; }
+          done
           ls -la resources/bin/linux
+
       - run: npm ci
       - run: npm run build
       - run: npx electron-builder --linux --publish never
+
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
           path: dist/*.AppImage
+
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
