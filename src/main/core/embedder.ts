@@ -56,9 +56,23 @@ async function win32(): Promise<Win32> {
   return api
 }
 
-function hwndFromBuffer(buf: Buffer): bigint {
+export function hwndFromBuffer(buf: Buffer): bigint {
+  if (!buf || buf.length < 4) return 0n
   // Electron returns the native handle little-endian; 8 bytes on x64, 4 on ia32.
   return buf.length >= 8 ? buf.readBigUInt64LE(0) : BigInt(buf.readUInt32LE(0))
+}
+
+/**
+ * All window-style maths must stay in BigInt.
+ *
+ * Original bug: `setWindowLong(style & ~BigInt(WS_POPUP) | WS_CHILD)` mixes a
+ * BigInt with a Number literal and throws "Cannot mix BigInt and other types".
+ * Every mask goes through this helper instead of being OR-ed inline.
+ */
+export function withStyleBits(current: bigint, remove: number[], add: number[]): bigint {
+  const clear = remove.reduce<bigint>((acc, bit) => acc | BigInt(bit), 0n)
+  const set = add.reduce<bigint>((acc, bit) => acc | BigInt(bit), 0n)
+  return (current & ~clear) | set
 }
 
 /** SDL may append text to the title, so poll for an exact match first. */
@@ -89,8 +103,7 @@ async function embedWin32({ parentHandle, windowTitle }: { parentHandle: Buffer;
     if (!hwnd) return { ok: false, message: `jendela scrcpy "${windowTitle}" tidak muncul dalam 15 detik` }
 
     const style = u.GetWindowLongPtrW(hwnd, GWL_STYLE)
-    const newStyle = (style & ~BigInt(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | BigInt(WS_CHILD | WS_VISIBLE)
-    u.SetWindowLongPtrW(hwnd, GWL_STYLE, newStyle)
+    u.SetWindowLongPtrW(hwnd, GWL_STYLE, withStyleBits(style, [WS_POPUP, WS_CAPTION, WS_THICKFRAME], [WS_CHILD, WS_VISIBLE]))
 
     const oldParent = u.SetParent(hwnd, parentHwnd)
     u.ShowWindow(hwnd, SW_SHOW)
@@ -110,7 +123,7 @@ export async function resizePreview(): Promise<boolean> {
     if (process.platform === 'win32') {
       const u = await win32()
       const rect = [0, 0, 0, 0]
-      u.GetClientRect(embedded.oldParent || parentHwnd, rect)
+      u.GetClientRect(parentHwnd, rect)
       const w = rect[2] || 854
       const h = rect[3] || 480
       u.MoveWindow(embedded.hwnd, 0, 0, w, h, true)
@@ -131,8 +144,7 @@ export async function detachWindow(): Promise<{ ok: boolean; message: string }> 
     if (process.platform === 'win32') {
       const u = await win32()
       const style = u.GetWindowLongPtrW(embedded.hwnd, GWL_STYLE)
-      const freed = (style & ~BigInt(WS_CHILD)) | BigInt(WS_POPUP | WS_CAPTION | WS_THICKFRAME)
-      u.SetWindowLongPtrW(embedded.hwnd, GWL_STYLE, freed)
+      u.SetWindowLongPtrW(embedded.hwnd, GWL_STYLE, withStyleBits(style, [WS_CHILD], [WS_POPUP, WS_CAPTION, WS_THICKFRAME]))
       u.SetParent(embedded.hwnd, embedded.oldParent)
     } else if (embedded.x11Id) {
       spawnSync('xdotool', ['windowreparent', embedded.x11Id, 'root'])

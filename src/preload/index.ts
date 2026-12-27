@@ -40,10 +40,13 @@ const api = {
   stream: {
     start: (p: any, s: any) => ipcRenderer.invoke('stream:start', p, s),
     stop: () => ipcRenderer.invoke('stream:stop'),
+    status: () => ipcRenderer.invoke('stream:status'),
     setKey: (k: string) => ipcRenderer.invoke('stream:setKey', k),
     onProgress: (cb: (p: any) => void) => on('stream:progress', cb)
   },
-  record: { pick: () => ipcRenderer.invoke('record:pick') },
+  record: {
+    pick: () => ipcRenderer.invoke('record:pick')
+  },
   encoder: { probe: () => ipcRenderer.invoke('encoder:probe') },
   logs: {
     clear: () => ipcRenderer.invoke('logs:clear'),
