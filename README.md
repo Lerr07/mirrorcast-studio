@@ -4,11 +4,12 @@ GUI desktop untuk [scrcpy](https://github.com/Genymobile/scrcpy): colok HP, izin
 
 ## Download
 
-Ambil installer dari halaman **Releases**:
+Halaman rilis: **https://github.com/Lerr07/mirrorcast-studio/releases**
 
-- `MirrorCast-Studio-<versi>-win-x64.exe` — installer Windows 10/11 (NSIS)
-- `MirrorCast-Studio-<versi>-win-x64.zip`/portable — versi portable
-- `MirrorCast-Studio-<versi>-linux-x86_64.AppImage` — Linux
+- **Windows** — `MirrorCast-Studio-0.1.0-win-x64.exe` (installer NSIS, x64). Semua yang dibutuhkan sudah di dalamnya: adb, scrcpy + scrcpy-server, ffmpeg.
+- **Linux** — `MirrorCast-Studio-0.1.0-linux-x86_64.AppImage` (chmod +x lalu jalankan).
+
+Installer Windows belum ditandatangani secara komersial, jadi SmartScreen/antivirus bisa memberi peringatan pertama kali ("More info" → "Run anyway"). Itu normal untuk build tanpa sertifikat code signing.
 
 Windows butuh: driver ADB terpasang (biasanya otomatis) dan **OBS Studio** kalau mau live streaming (untuk OBS Virtual Camera).
 
