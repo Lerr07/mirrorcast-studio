@@ -94,9 +94,10 @@ jobs:
           curl -sSL -o pt.zip https://dl.google.com/android/repository/platform-tools-latest-linux.zip
           unzip -q pt.zip -d pt
           cp pt/platform-tools/adb resources/bin/linux/adb
-          curl -sSL -o ffmpeg.tgz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
-          tar -xJf ffmpeg.tgz
-          cp ffmpeg-*-amd64-static/ffmpeg resources/bin/linux/ffmpeg
+          curl -sSL -o ffmpeg.txz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xJf ffmpeg.txz
+          cp ffmpeg-master-latest-linux64-gpl/bin/ffmpeg resources/bin/linux/ffmpeg
+          cp ffmpeg-master-latest-linux64-gpl/bin/ffprobe resources/bin/linux/ffprobe || true
           chmod +x resources/bin/linux/*
           ls -la resources/bin/linux
       - run: npm ci
