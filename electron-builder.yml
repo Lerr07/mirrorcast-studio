@@ -12,8 +12,6 @@ extraResources:
     to: bin
     filter: ['**/*']
 asar: true
-asarUnpack:
-  - node_modules/koffi/**
 win:
   target:
     - target: nsis

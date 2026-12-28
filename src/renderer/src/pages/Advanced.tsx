@@ -1,18 +1,18 @@
 import { useApp } from '../store'
 
 export default function Advanced() {
-  const { profile, patchProfile, v4l2, dshow } = useApp()
+  const { profile, patchProfile } = useApp()
   if (!profile) return null
   const b = profile.behavior
-  const setB = (k: keyof typeof b, v: any) => patchProfile(p => ({ ...p, behavior: { ...p.behavior, [k]: v } }), true)
+  const setB = (k: keyof typeof b, v: any) => patchProfile(p => ({ ...p, behavior: { ...p.behavior, [k]: v } }))
   const toggles: Array<[keyof typeof b, string, string]> = [
     ['stayAwake', 'Stay awake', 'Layar HP tidak mati selama mirror'],
     ['turnScreenOff', 'Matikan layar HP', 'Hemat baterai, mirror tetap jalan'],
     ['showTouches', 'Tampilkan sentuhan', 'Indikator titik sentuh di video'],
     ['noControl', 'View only', 'Blokir keyboard/mouse ke HP'],
-    ['alwaysOnTop', 'Selalu di atas', 'Jendela scrcpy selalu paling depan'],
-    ['fullscreen', 'Fullscreen', 'Mulai dalam mode layar penuh'],
-    ['noPlayback', 'Tanpa jendela preview', 'Pakai kalau hanya butuh stream/rekam']
+    ['controlWindow', 'Jendela kontrol (sentuh HP)', 'Tampilkan jendela scrcpy untuk input sentuh; preview & stream tetap jalan'],
+    ['alwaysOnTop', 'Selalu di atas', 'Jendela kontrol selalu paling depan'],
+    ['fullscreen', 'Fullscreen', 'Jendela kontrol mulai dalam mode layar penuh']
   ]
   return (
     <>
@@ -24,29 +24,20 @@ export default function Advanced() {
             <input type="checkbox" checked={Boolean(b[k])} onChange={e => setB(k, e.target.checked)} />
           </div>
         ))}
+        <div className="small" style={{ marginTop: 8 }}>
+          Preview di panel Dashboard selalu tampil dari video yang sama dengan yang di-stream.
+          Kalau butuh menyentuh layar HP, nyalakan "Jendela kontrol".
+        </div>
       </div>
 
       <div className="card">
-        <h3>Sink Video (untuk streaming)</h3>
-        {v4l2.length > 0 && (
-          <div className="row">
-            <span className="label">v4l2 loopback (Linux)</span>
-            <select value={b.v4l2Sink ?? ''} onChange={e => setB('v4l2Sink', e.target.value || null)}>
-              <option value="">— tidak dipakai —</option>
-              {v4l2.map(d => <option key={d} value={d}>{d}</option>)}
-            </select>
-          </div>
-        )}
-        {dshow.length > 0 && (
-          <div className="small" style={{ marginTop: 6 }}>
-            dshow terdeteksi: {dshow.slice(0, 8).join(', ')}
-          </div>
-        )}
-        {v4l2.length === 0 && dshow.length === 0 && (
-          <div className="small">
-            Linux: install v4l2loopback lalu `sudo modprobe v4l2loopback`. Windows: pasang OBS dan aktifkan Virtual Camera.
-          </div>
-        )}
+        <h3>Pengaturan Ulang</h3>
+        <div className="small" style={{ lineHeight: 1.65 }}>
+          Perubahan resolusi / FPS / bitrate / codec butuh <b>Stop → Mulai Mirror</b>.
+          Perubahan itu mengubah encoder di HP, bukan sekadar pilihan di sisi PC.
+          <br />
+          Stream berjalan di atas mirror yang sama; menekan LIVE tidak menutup preview.
+        </div>
       </div>
 
       <div className="card">
@@ -54,6 +45,10 @@ export default function Advanced() {
         <div className="kv"><span className="k">enabled</span><span>{String(profile.record.enabled)}</span></div>
         <div className="kv"><span className="k">path</span><span className="mono">{profile.record.path || '—'}</span></div>
         <div className="kv"><span className="k">format</span><span>{profile.record.format}</span></div>
+        <div className="small" style={{ marginTop: 6 }}>
+          Merekam ke file memakai recorder scrcpy. Saat stream aktif, pipa video dipakai untuk
+          mengirim ke RTMP, jadi tombol LIVE dan rekam-ke-file tidak dipakai bersamaan.
+        </div>
       </div>
     </>
   )

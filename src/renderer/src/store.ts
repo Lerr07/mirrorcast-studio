@@ -33,6 +33,7 @@ interface State {
   setProfile: (p: Profile) => void
   resetProfile: () => void
   patchProfile: (fn: (p: Profile) => Profile, restart?: boolean) => void
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>
   setSelected: (serial: string) => void
   refresh: () => Promise<void>
   toastMsg: (m: string) => void
@@ -51,11 +52,19 @@ export function mergeProfile(base: Profile, saved: any): Profile {
   return {
     id: typeof saved?.id === 'string' ? saved.id : base.id,
     name: typeof saved?.name === 'string' ? saved.name : base.name,
+    // Audio must be AAC: it is the only codec FLV can carry, so scrcpy encoding
+    // it directly is what lets the stream leg copy the track instead of
+    // transcoding. An old saved profile may still say 'opus'.
+    audio: fixAudio(sec('audio')),
     video: sec('video'),
-    audio: sec('audio'),
     behavior: sec('behavior'),
     record: sec('record')
   }
+}
+
+/** FLV carries AAC only — force it so the stream path never has to transcode. */
+function fixAudio(a: Profile['audio']): Profile['audio'] {
+  return { ...a, codec: 'aac' }
 }
 
 export const useApp = create<State>((set, get) => ({
@@ -78,7 +87,7 @@ export const useApp = create<State>((set, get) => ({
 
   init: async () => {
     const boot = await (window as any).mc.bootstrap()
-    const base: Profile = boot.settings?.profiles?.[0] ?? defaultProfile()
+    const base: Profile = fixAudioProfile(boot.settings?.profiles?.[0] ?? defaultProfile())
     let profile: Profile = base
     const saved = localStorage.getItem(PERSIST_KEY)
     if (saved) {
@@ -120,14 +129,23 @@ export const useApp = create<State>((set, get) => ({
     set({ profile: defaultProfile() })
   },
 
-  patchProfile: (fn, restart) => {
+  /**
+   * Change a profile setting. Never restarts scrcpy implicitly: restarting the
+   * pipeline mid-session used to kill the preview and (before the pipe rework)
+   * leave the streaming ffmpeg reading a header-less pipe. The UI tells the user
+   * to Stop → Start instead.
+   */
+  patchProfile: (fn) => {
     const cur = get().profile
     if (!cur) return
     const next = fn(structuredClone(cur))
     localStorage.setItem(PERSIST_KEY, JSON.stringify(next))
     set({ profile: next })
-    const st = get().status
-    if (restart && st.scrcpy === 'running') void (window as any).mc.session.restart(next, get().selected)
+  },
+
+  saveSettings: async (patch) => {
+    const next = await (window as any).mc.settings.save(patch)
+    set({ settings: next, hasSecret: Boolean(next.stream.secretRef) })
   },
 
   setSelected: (serial) => {
@@ -147,9 +165,14 @@ export const useApp = create<State>((set, get) => ({
   }
 }))
 
+/** Force AAC on a profile coming from disk/older build. */
+export function fixAudioProfile(p: Profile): Profile {
+  return { ...p, audio: { ...p.audio, codec: 'aac' } }
+}
+
 export const PLATFORMS: Record<string, { label: string; server: string; note: string; maxSize: number; fps: number; bitrate: number }> = {
-  youtube: { label: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2', note: 'Butuh akun terverifikasi, key dari YouTube Studio', maxSize: 1920, fps: 60, bitrate: 8 },
-  twitch: { label: 'Twitch', server: 'rtmp://live.twitch.tv/app', note: 'Key dari Twitch Dashboard → Stream', maxSize: 1920, fps: 60, bitrate: 6 },
-  facebook: { label: 'Facebook', server: 'rtmps://live-api-s.facebook.com:443/rtmp/', note: 'Live Producer → Stream key', maxSize: 1280, fps: 30, bitrate: 4 },
-  custom: { label: 'Custom RTMP', server: '', note: 'Masukkan endpoint sendiri (RTMP/RTMPS)', maxSize: 1920, fps: 30, bitrate: 6 }
+  youtube: { label: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2', note: 'Key dari YouTube Studio → Go Live → Stream key. Butuh keyframe 2 s (sudah otomatis).', maxSize: 1920, fps: 60, bitrate: 8 },
+  twitch: { label: 'Twitch', server: 'rtmp://live.twitch.tv/app', note: 'Dashboard → Settings → Stream → Primary Stream key.', maxSize: 1920, fps: 60, bitrate: 6 },
+  facebook: { label: 'Facebook', server: 'rtmps://live-api-s.facebook.com:443/rtmp', note: 'Live Producer → Stream key. Memakai rtmps port 443.', maxSize: 1280, fps: 30, bitrate: 4 },
+  custom: { label: 'Custom RTMP', server: '', note: 'Endpoint sendiri, mis. rtmp://192.168.1.10/live.', maxSize: 1920, fps: 30, bitrate: 6 }
 }

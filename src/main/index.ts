@@ -4,13 +4,26 @@ import { existsSync } from 'node:fs'
 import { SettingsStore, SecretStore } from './core/settings'
 import { DeviceWatcher } from './core/deviceWatcher'
 import { PermissionBroker } from './core/permissionBroker'
-import { ScrcpyRunner } from './core/scrcpyRunner'
-import { StreamRunner } from './core/streamRunner'
+import { MirrorSuite } from './core/mirrorSuite'
 import { registerIpc, type Ctx } from './ipc'
 import { resolveBinary } from './core/bins'
+import { startStaticServer } from './core/staticServer'
 
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
+
+/**
+ * The renderer is served over loopback HTTP, not `file://` and not a custom scheme.
+ *
+ * Chromium's HTMLMediaElement::IsSafeToLoadURL refuses `blob:` media URLs on both
+ * file:// and custom-scheme origins — measured here as
+ * `MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check`, with the page
+ * on mcapp://app and MediaSource.isTypeSupported() returning true. A plain
+ * http://127.0.0.1 origin is the one origin where blob: media URLs load, which is
+ * what MediaSource needs. The listener binds loopback only and serves exactly the
+ * built renderer directory.
+ */
+let appOrigin = ''
 
 // Chromium refuses to start its sandbox as root (common inside containers/CI).
 if (typeof process.getuid === 'function' && process.getuid() === 0) {
@@ -31,14 +44,44 @@ const secrets = new SecretStore(join(userData, 'secrets.json'), enc, dec)
 
 const watcher = new DeviceWatcher(() => settings.get().adbPath)
 const broker = new PermissionBroker(() => settings.get().adbPath, () => ctx.state.selectedSerial)
-const stream = new StreamRunner({
+
+/** Options for every decoding ffmpeg child. */
+const suite = new MirrorSuite({
+  getScrcpyPath: () => settings.get().scrcpyPath,
   getFfmpegPath: () => settings.get().ffmpegPath,
   getEncoder: () => ctx.state.encoder,
   onLog: (line, source) => {
-    ctx.state.logs.push({ t: Date.now(), source, line })
-    win?.webContents.send('log:line', { t: Date.now(), source, line })
+    const entry = { t: Date.now(), source, line }
+    ctx.state.logs.push(entry)
+    if (ctx.state.logs.length > 800) ctx.state.logs.splice(0, 300)
+    win?.webContents.send('log:line', entry)
   },
-  onState: (state, extra) => {
+  onStatus: s => {
+    ctx.state.status = s
+    win?.webContents.send('session:status', s)
+  },
+  onPreviewInit: init => {
+    // ArrayBuffer survives the IPC boundary; a Buffer would arrive as a mangled
+    // typed-array view on some Electron/Node combinations.
+    const ab = init.initSegment.buffer.slice(
+      init.initSegment.byteOffset,
+      init.initSegment.byteOffset + init.initSegment.byteLength
+    )
+    win?.webContents.send('preview:init', {
+      mime: init.mime,
+      width: init.width,
+      height: init.height,
+      initSegment: ab
+    })
+  },
+  onPreviewData: chunk => {
+    const ab = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength)
+    win?.webContents.send('preview:data', ab)
+  },
+  onPreviewState: (status, message) => {
+    win?.webContents.send('preview:state', { status, message })
+  },
+  onStreamState: (state, extra) => {
     ctx.state.status = { ...ctx.state.status, stream: state, ...(extra ?? {}) }
     win?.webContents.send('session:status', ctx.state.status)
   },
@@ -51,8 +94,7 @@ const ctx: Ctx = {
   secrets,
   watcher,
   broker,
-  scrcpy: null as unknown as ScrcpyRunner,
-  stream,
+  suite,
   state: { encoder: 'libx264', encoderNote: 'probing', status: { scrcpy: 'idle', stream: 'idle', reconnects: 0 }, logs: [] }
 }
 
@@ -71,7 +113,10 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.mjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      // Preview frames arrive as ArrayBuffers over IPC; keep the renderer awake
+      // while a stream is running instead of letting Chromium throttle it.
+      backgroundThrottling: false
     }
   })
   win.setMenuBarVisibility(false)
@@ -79,12 +124,10 @@ function createWindow(): void {
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'))
+    // Served by the loopback HTTP server started in whenReady().
+    void win.loadURL(`${appOrigin}/index.html`)
   }
 
-  win.on('resize', () => {
-    void import('./core/embedder').then(m => m.resizePreview())
-  })
   win.on('closed', () => { win = null })
   win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
 }
@@ -95,7 +138,7 @@ function createTray(): void {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Buka MirrorCast', click: () => { if (win) win.show(); else createWindow() } },
     { type: 'separator' },
-    { label: 'Stop mirror', click: () => { ctx.scrcpy.stop(); ctx.stream.stop() } },
+    { label: 'Stop mirror', click: () => { suite.stop() } },
     { label: 'Keluar', click: () => { app.exit(0) } }
   ]))
   tray.on('click', () => { if (win) win.isVisible() ? win.hide() : win.show(); else createWindow() })
@@ -116,17 +159,80 @@ if (!gotLock) {
       scrcpy: resolved.scrcpy,
       ffmpeg: resolved.ffmpeg
     })
-    if (!existsSync(resolved.scrcpy)) {
-      console.error('[boot] scrcpy missing at', resolved.scrcpy)
+    for (const [name, p] of Object.entries(resolved)) {
+      if (!existsSync(p)) console.error(`[boot] ${name} missing at ${p}`)
     }
 
     process.env.MIRRORCAST_PACKAGED = String(app.isPackaged)
+
+    if (!process.env.ELECTRON_RENDERER_URL) {
+      const srv = await startStaticServer(join(__dirname, '../renderer'))
+      appOrigin = srv.origin
+      app.on('before-quit', () => { void srv.close() })
+    }
+
     registerIpc(ctx)
     watcher.start()
     createWindow()
     createTray()
 
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
+
+    // Test hook: go live without touching the UI. Uses the real secret store and
+    // the real StreamSettings path, so this covers key handling too.
+    if (process.env.MC_GOLIVE) {
+      setTimeout(() => {
+        try {
+          const s = settings.get().stream
+          const server = process.env.MC_GOLIVE_SERVER || s.server
+          const key = process.env.MC_GOLIVE_KEY || 'TESTKEY'
+          secrets.set('stream.default', key)
+          const next = settings.save({ stream: { ...s, platform: 'custom', server, secretRef: 'stream.default' } })
+          const r = suite.goLive(next.stream, key)
+          console.log('[test] golive', JSON.stringify({ server, ok: r.ok, message: r.message }))
+          // Mirror every stream state transition into stdout so a headless run
+          // can be checked without a screenshot.
+          setInterval(() => {
+            const st = ctx.state.status
+            console.log(`[test] status stream=${st.stream} reconnects=${st.reconnects ?? 0} msg=${st.message ?? ''}`)
+          }, 3000)
+          // Stream-leg failures are only visible in the app's log buffer.
+          if (process.env.MC_GOLIVE_DUMPLOG) {
+            setInterval(() => {
+              for (const l of ctx.state.logs.slice(-12)) console.log(`[log] ${l.source} ${l.line}`.slice(0, 300))
+              ctx.state.logs = []
+            }, 5000)
+          }
+        } catch (err) {
+          console.error('[test] golive failed', err)
+        }
+      }, Number(process.env.MC_GOLIVE_DELAY ?? 5000))
+    }
+
+    // Dump renderer state at a fixed delay (used by the live test).
+    if (process.env.MC_DUMP && process.env.MC_DUMP_AT) {
+      setTimeout(async () => {
+        try {
+          const { writeFileSync } = await import('node:fs')
+          const dump = await win!.webContents.executeJavaScript(`JSON.stringify({
+            video: (()=>{const v=document.querySelector('video');if(!v)return null;return {w:v.videoWidth,h:v.videoHeight,t:+v.currentTime.toFixed(2),ready:v.readyState,err:v.error&&v.error.code+':'+v.error.message}})(),
+            text: document.body.innerText.slice(0,1200)
+          })`)
+          writeFileSync(process.env.MC_DUMP!, dump)
+          console.log('dump saved')
+        } catch (e) { console.error('dump failed', e) }
+      }, Number(process.env.MC_DUMP_AT))
+    }
+
+    // Test hook: start the pipeline without a phone (used with MIRRORCAST_FAKE_SCRCPY
+    // to exercise main → ffmpeg → IPC → MediaSource end to end).
+    if (process.env.MC_AUTOSTART) {
+      const delay = Number(process.env.MC_AUTOSTART_DELAY ?? 2500)
+      setTimeout(() => {
+        const r = suite.start(settings.activeProfile(), 'FAKEDEVICE')
+        console.log('[test] autostart', JSON.stringify(r))
+      }, delay)
+    }
 
     // headless smoke test hook: MC_SHOT=/path/to.png renders once and exits
     if (process.env.MC_SHOT) {
@@ -149,12 +255,11 @@ if (!gotLock) {
           try {
             const { writeFileSync } = await import('node:fs')
             const dump = await win!.webContents.executeJavaScript(`JSON.stringify({
-              text: document.body.innerText.slice(0,2000),
-              side: getComputedStyle(document.querySelector('.side')||document.body).backgroundColor,
-              sideRect: (document.querySelector('.logs')||{getBoundingClientRect:()=>({width:0,height:0})}).getBoundingClientRect(),
+              text: document.body.innerText.slice(0,3000),
               cards: [...document.querySelectorAll('.card')].length,
               tabs: [...document.querySelectorAll('.tab')].map(t=>[t.textContent, t.className]),
-              btnColor: getComputedStyle(document.querySelector('button.primary')||document.body).backgroundColor,
+              video: (()=>{const v=document.querySelector('video');if(!v)return null;const b=v.buffered;const ranges=[];for(let i=0;i<b.length;i++)ranges.push([+b.start(i).toFixed(2),+b.end(i).toFixed(2)]);return {w:v.videoWidth,h:v.videoHeight,t:+v.currentTime.toFixed(2),ready:v.readyState,net:v.networkState,paused:v.paused,muted:v.muted,ended:v.ended,rs:v.readyState,err:v.error&&v.error.code+':'+v.error.message,buffered:ranges}})(),
+              ms: (()=>{const m=window.__mcMs;if(!m)return null;return {ready:m.readyState,dur:m.duration,src:m.sourceBuffers.length}})(),
               bodyBg: getComputedStyle(document.body).backgroundColor,
               errors: (window.__errs||[])
             })`)
@@ -168,10 +273,8 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
-    void import('./core/embedder').then(m => m.detachWindow())
     watcher.stop()
-    ctx.scrcpy.stop()
-    stream.stop()
+    suite.stop()
     setTimeout(() => app.exit(0), 120)
   })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') { /* keep tray alive */ } })

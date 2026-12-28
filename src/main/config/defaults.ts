@@ -5,7 +5,9 @@ export function defaultProfile(): Profile {
     id: 'default',
     name: 'Default (1080p60)',
     video: { maxSize: 1920, fps: 60, bitrateMbps: 8, codec: 'h264', captureOrientation: 'natural' },
-    audio: { source: 'output', bitrateKbps: 128, codec: 'opus' },
+    // AAC, not opus: FLV can only carry AAC, so choosing AAC here lets the
+    // streaming ffmpeg copy the audio track instead of transcoding it.
+    audio: { source: 'output', bitrateKbps: 128, codec: 'aac' },
     behavior: {
       turnScreenOff: false,
       stayAwake: true,
@@ -13,7 +15,7 @@ export function defaultProfile(): Profile {
       noControl: false,
       alwaysOnTop: false,
       fullscreen: false,
-      noPlayback: false,
+      controlWindow: false,
       v4l2Sink: null
     },
     record: { enabled: false, path: '', format: 'mkv' }

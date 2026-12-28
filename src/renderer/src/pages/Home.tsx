@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { useApp } from '../store'
+import { useApp, PLATFORMS } from '../store'
+import PreviewView from '../components/PreviewView'
 
 const RES = [
   { label: 'Native (no limit)', v: 0 },
@@ -11,70 +12,53 @@ const RES = [
 ]
 
 export default function Home() {
-  const { profile, patchProfile, status, selected, devices, toastMsg, encoder } = useApp()
+  const { profile, patchProfile, status, selected, devices, toastMsg, encoder, settings } = useApp()
   const api = (window as any).mc
-  const [cmd, setCmd] = useState<string>('')
-  const [embed, setEmbed] = useState<{ ok: boolean; message: string } | null>(null)
-  const [embedding, setEmbedding] = useState(false)
+  const [preview, setPreview] = useState<{ status: string; message?: string }>({ status: 'off' })
   const dev = devices.find(d => d.serial === selected)
   const ready = dev?.state === 'ready'
   const running = status.scrcpy === 'running'
-
-  useEffect(() => {
-    if (running) void api.session.command().then((a: string[]) => setCmd(a.join(' ')))
-  }, [running, profile?.video.fps, profile?.video.maxSize])
-
-  // Attach the scrcpy window into this panel once it exists.
-  useEffect(() => {
-    if (!running || !profile) { setEmbed(null); return }
-    let cancelled = false
-    setEmbedding(true)
-    void api.preview.attach(`MirrorCast: ${profile.name}`)
-      .then((r: { ok: boolean; message: string }) => { if (!cancelled) setEmbed(r) })
-      .finally(() => { if (!cancelled) setEmbedding(false) })
-    return () => { cancelled = true }
-  }, [running, profile?.name])
+  const live = status.stream === 'live'
+  const reconnecting = status.stream === 'reconnecting'
 
   if (!profile) return null
-  const set = <K extends keyof typeof profile>(k: K, v: (typeof profile)[K]) =>
-    patchProfile(p => ({ ...p, [k]: v }))
 
   const start = async () => {
     if (!ready) { toastMsg('HP belum siap — selesaikan izin dulu.'); return }
-    await api.session.start(profile, selected)
+    const r = await api.session.start(profile, selected)
+    if (!r?.ok) toastMsg(r?.message ?? 'gagal memulai mirror')
   }
 
   const goLive = async () => {
     if (!ready) { toastMsg('HP belum siap.'); return }
-    const r = await api.stream.start(profile, {
-      platform: 'youtube', server: '', secretRef: 'stream.default',
-      videoBitrateMbps: profile.video.bitrateMbps, preset: 'veryfast', audioBitrateKbps: 160
+    // Endpoint comes from the platform preset, never from an empty string:
+    // an empty server used to make ffmpeg write the stream key to a local file
+    // and exit, which the reconnect loop then retried forever.
+    const platform = settings?.stream.platform ?? 'youtube'
+    const server = settings?.stream.server || PLATFORMS[platform]?.server || ''
+    const r = await api.stream.start({
+      platform,
+      server,
+      secretRef: 'stream.default',
+      videoBitrateMbps: profile.video.bitrateMbps,
+      preset: 'veryfast',
+      audioBitrateKbps: 160
     })
     if (!r.ok) toastMsg(r.message)
+    else toastMsg('Menyambung ke server…')
   }
 
   return (
     <>
-      <div className="preview">
-        <div className="hint">
-          {running
-            ? embed?.ok
-              ? 'Preview berjalan di panel ini (jendela scrcpy ditanam).'
-              : embedding
-                ? 'Menanam preview…'
-                : embed?.message ?? 'Preview berjalan di jendela scrcpy terpisah.'
-            : ready
-              ? 'HP siap. Tekan Mulai Mirror untuk membuka jendela scrcpy.'
-              : 'Colok HP dengan kabel data, lalu ikuti panduan izin yang muncul.'}
-        </div>
-        {running && !embed?.ok && (
-          <div className="actions">
-            <button onClick={() => api.preview.detach().then(() => setEmbed({ ok: false, message: 'preview dilepas ke jendela sendiri' }))}>
-              Lepas preview
-            </button>
-          </div>
-        )}
-        {running && <div className="small mono">{cmd}</div>}
+      <PreviewView onState={(s, m) => setPreview({ status: s, message: m })} />
+
+      <div className="actions">
+        <button className="primary" disabled={!ready || running} onClick={start}>Mulai Mirror</button>
+        <button disabled={!running} onClick={() => api.session.stop()}>Stop</button>
+        <button className="live" disabled={!ready || live || reconnecting} onClick={goLive}>
+          {live ? 'LIVE ●' : reconnecting ? 'Menyambung…' : 'LIVE ▸'}
+        </button>
+        {live && <button onClick={() => api.stream.stop()}>Stop LIVE</button>}
       </div>
 
       <div className="card">
@@ -82,26 +66,26 @@ export default function Home() {
         <div className="row">
           <span className="label">Resolusi (sisi terpanjang)</span>
           <select value={profile.video.maxSize}
-            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, maxSize: Number(e.target.value) } }), true)}>
+            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, maxSize: Number(e.target.value) } }))}>
             {RES.map(r => <option key={r.v} value={r.v}>{r.label}</option>)}
           </select>
         </div>
         <div className="row">
           <span className="label">FPS</span>
           <select value={profile.video.fps}
-            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, fps: Number(e.target.value) } }), true)}>
+            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, fps: Number(e.target.value) } }))}>
             {[15, 24, 30, 60, 90, 120].map(f => <option key={f} value={f}>{f}</option>)}
           </select>
         </div>
         <div className="row">
           <span className="label">Bitrate <b style={{ color: '#dbe4ee' }}>{profile.video.bitrateMbps} Mbps</b></span>
           <input type="range" min={1} max={40} step={1} value={profile.video.bitrateMbps}
-            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, bitrateMbps: Number(e.target.value) } }), true)} />
+            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, bitrateMbps: Number(e.target.value) } }))} />
         </div>
         <div className="row">
           <span className="label">Codec</span>
           <select value={profile.video.codec}
-            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, codec: e.target.value as any } }), true)}>
+            onChange={e => patchProfile(p => ({ ...p, video: { ...p.video, codec: e.target.value as any } }))}>
             <option value="h264">H.264 (paling kompatibel)</option>
             <option value="h265">H.265 (kualitas/warna lebih baik)</option>
             <option value="av1">AV1 (perangkat baru)</option>
@@ -110,28 +94,30 @@ export default function Home() {
         <div className="row">
           <span className="label">Audio</span>
           <select value={profile.audio.source}
-            onChange={e => patchProfile(p => ({ ...p, audio: { ...p.audio, source: e.target.value as any } }), true)}>
+            onChange={e => patchProfile(p => ({ ...p, audio: { ...p.audio, source: e.target.value as any } }))}>
             <option value="output">Output HP (Android 11+)</option>
             <option value="playback">Playback (bisa opt-out)</option>
             <option value="mic">Mikrofon HP</option>
             <option value="none">Tanpa audio</option>
           </select>
         </div>
-        <div className="small">Encoder stream: <b>{encoder.video}</b> — {encoder.note}</div>
+        <div className="small">
+          Video di-copy (tanpa re-encode), audio {profile.audio.codec === 'aac' ? 'AAC copy' : 'di-transcode ke AAC'}.
+          Encoder cadangan: <b>{encoder.video}</b> — {encoder.note}
+        </div>
+        {running && (
+          <div className="small" style={{ marginTop: 6 }}>
+            Ubah resolusi/FPS/bitrate lalu tekan Stop → Mulai Mirror lagi untuk menerapkan.
+          </div>
+        )}
       </div>
 
-      <div className="actions">
-        <button className="primary" disabled={!ready} onClick={start}>Mulai Mirror</button>
-        <button disabled={!running} onClick={() => api.session.stop()}>Stop</button>
-        <button disabled={!ready} onClick={async () => {
-          const path = await api.record.pick()
-          if (!path) return
-          const fmt = path.endsWith('.mp4') ? 'mp4' : 'mkv'
-          patchProfile(p => ({ ...p, record: { enabled: true, path, format: fmt } }))
-          await api.session.start({ ...profile, record: { enabled: true, path, format: fmt } }, selected)
-          toastMsg(`Merekam ke ${path}`)
-        }}>Rekam ke File</button>
-        <button className="live" disabled={!ready} onClick={goLive}>LIVE ▸</button>
+      <div className="card">
+        <h3>Status</h3>
+        <div className="kv"><span className="k">preview</span><span>{preview.status}{preview.message ? ` — ${preview.message}` : ''}</span></div>
+        <div className="kv"><span className="k">mirror</span><span>{status.scrcpy}</span></div>
+        <div className="kv"><span className="k">stream</span><span>{status.stream}{status.reconnects ? ` · reconnect ${status.reconnects}` : ''}</span></div>
+        {status.message && <div className="small" style={{ marginTop: 4 }}>{status.message}</div>}
       </div>
     </>
   )

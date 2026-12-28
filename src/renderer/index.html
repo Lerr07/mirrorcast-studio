@@ -2,7 +2,15 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <!--
+      media-src must include blob:. The preview is a MediaSource fed by fMP4 bytes
+      from the main process, and it is attached as a blob: URL. With only
+      `default-src 'self'` Chromium refuses it before decoding starts and the
+      element reports "MEDIA_ELEMENT_ERROR: Media load rejected by URL safety
+      check" — which reads like an origin problem but is CSP.
+      worker-src covers MediaSource's internal worker.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: data:" />
     <title>MirrorCast Studio</title>
   </head>
   <body>

@@ -34,11 +34,21 @@ const api = {
     start: (p: any, serial?: string) => ipcRenderer.invoke('session:start', p, serial),
     stop: () => ipcRenderer.invoke('session:stop'),
     restart: (p: any, serial?: string) => ipcRenderer.invoke('session:restart', p, serial),
-    command: () => ipcRenderer.invoke('session:command'),
+    status: () => ipcRenderer.invoke('session:status'),
     onStatus: (cb: (s: any) => void) => on('session:status', cb)
   },
+  // Preview frames: ffmpeg writes fragmented MP4 to a pipe, main forwards the
+  // bytes here, and PreviewView feeds them to a MediaSource. No native window,
+  // no reparenting, no OBS.
+  preview: {
+    onInit: (cb: (msg: { mime: string; width?: number; height?: number; initSegment: ArrayBuffer }) => void) =>
+      on('preview:init', cb),
+    onData: (cb: (chunk: ArrayBuffer) => void) => on('preview:data', cb),
+    onState: (cb: (s: { status: string; message?: string }) => void) => on('preview:state', cb),
+    state: () => ipcRenderer.invoke('preview:state')
+  },
   stream: {
-    start: (p: any, s: any) => ipcRenderer.invoke('stream:start', p, s),
+    start: (s: any) => ipcRenderer.invoke('stream:start', s),
     stop: () => ipcRenderer.invoke('stream:stop'),
     status: () => ipcRenderer.invoke('stream:status'),
     setKey: (k: string) => ipcRenderer.invoke('stream:setKey', k),
@@ -50,7 +60,9 @@ const api = {
   encoder: { probe: () => ipcRenderer.invoke('encoder:probe') },
   logs: {
     clear: () => ipcRenderer.invoke('logs:clear'),
-    onLine: (cb: (l: any) => void) => on('log:line', cb)
+    save: () => ipcRenderer.invoke('logs:save'),
+    onLine: (cb: (l: any) => void) => on('log:line', cb),
+    onSaved: (cb: (p: string) => void) => on('logs:saved', cb)
   },
   diag: {
     run: () => ipcRenderer.invoke('diag:run'),
@@ -58,12 +70,7 @@ const api = {
     onAdbError: (cb: (msg: string | null) => void) => on('adb:error', cb)
   },
   version: () => ipcRenderer.invoke('app:version'),
-  log: (source: string, line: string) => ipcRenderer.invoke('log:renderer', source, line),
-  preview: {
-    attach: (title: string) => ipcRenderer.invoke('preview:attach', title),
-    detach: () => ipcRenderer.invoke('preview:detach'),
-    info: () => ipcRenderer.invoke('preview:info')
-  }
+  log: (source: string, line: string) => ipcRenderer.invoke('log:renderer', source, line)
 }
 
 contextBridge.exposeInMainWorld('mc', api)

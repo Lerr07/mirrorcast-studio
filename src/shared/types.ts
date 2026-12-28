@@ -44,7 +44,13 @@ export interface BehaviorSettings {
   noControl: boolean
   alwaysOnTop: boolean
   fullscreen: boolean
-  noPlayback: boolean
+  /**
+   * Show scrcpy's own window so the phone can be touched. The preview and the
+   * stream still work from the piped video; this only adds the input surface.
+   */
+  controlWindow: boolean
+  /** kept for profiles saved by older versions; no longer read */
+  noPlayback?: boolean
   v4l2Sink: string | null   // /dev/videoN or null
 }
 

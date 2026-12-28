@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process'
+import type { Readable } from 'node:stream'
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 
@@ -33,10 +34,40 @@ export interface LineHandlers {
   onError?: (err: Error) => void
 }
 
+export interface SpawnOpts {
+  env?: NodeJS.ProcessEnv
+  /**
+   * 'lines'  (default) read stdout and emit its lines through onLine.
+   * 'pipe'   hand the raw stdout stream to the caller (used to feed ffmpeg).
+   * 'ignore' drop stdout entirely.
+   */
+  stdout?: 'lines' | 'pipe' | 'ignore'
+  /** 'pipe' (default) exposes child.stdin so a producer can feed the process. */
+  stdin?: 'pipe' | 'ignore'
+  /** cwd for the child. scrcpy resolves scrcpy-server relative to its own dir. */
+  cwd?: string
+}
+
 export interface ManagedProcess {
   child: ChildProcess
+  stdout: Readable | null
   stop: () => void
   pid?: number
+}
+
+/**
+ * Split on CRLF / CR / LF.
+ *
+ * ffmpeg emits progress with a bare `\r` and no newline. Splitting only on
+ * `\n` (the previous behaviour) glued every progress record together, so the
+ * `frame=` match only fired when the next real log line arrived — the UI never
+ * flipped to "live" and the frame counter sat at zero while the stream ran.
+ */
+export function splitLines(buf: string, chunk: string): { lines: string[]; rest: string } {
+  const all = buf + chunk
+  const parts = all.split(/\r\n|\r|\n/)
+  const rest = parts.pop() ?? ''
+  return { lines: parts.filter(p => p.trim().length > 0), rest }
 }
 
 /**
@@ -47,11 +78,22 @@ export interface ManagedProcess {
  * unhandled one crashes the whole Electron main process with the useless message
  * "A JavaScript error occurred in the main process".
  */
-export function spawnLines(bin: string, args: string[], handlers: LineHandlers, env?: NodeJS.ProcessEnv): ManagedProcess {
+export function spawnLines(bin: string, args: string[], handlers: LineHandlers, opts: SpawnOpts = {}): ManagedProcess {
+  const mode = opts.stdout ?? 'lines'
+  // stdin defaults to 'pipe': the ffmpeg legs are fed by the scrcpy matroska
+  // stream. It has to be explicit — `child.stdin` is null when stdio[0] is
+  // 'ignore', and `readable.pipe(null)` throws inside the main process.
+  const stdio: StdioOptions = [opts.stdin ?? 'pipe', mode === 'ignore' ? 'ignore' : 'pipe', 'pipe']
+
   let child: ChildProcess
   let spawnFailed = false
   try {
-    child = spawn(bin, args, { windowsHide: true, env: { ...process.env, ...env } })
+    child = spawn(bin, args, {
+      windowsHide: true,
+      stdio,
+      cwd: opts.cwd,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env
+    })
   } catch (err) {
     spawnFailed = true
     const e = err as Error
@@ -70,20 +112,21 @@ export function spawnLines(bin: string, args: string[], handlers: LineHandlers, 
   const pipe = (stream: NodeJS.ReadableStream | null, name: 'out' | 'err') => {
     let buf = ''
     stream?.on('data', (d: Buffer) => {
-      buf += d.toString()
-      const parts = buf.split(/\r?\n/)
-      buf = parts.pop() ?? ''
-      for (const p of parts) if (p.trim()) handlers.onLine(p, name)
+      const step = splitLines(buf, d.toString())
+      buf = step.rest
+      for (const p of step.lines) handlers.onLine(p, name)
     })
     stream?.on('error', err => handlers.onError?.(err as Error))
   }
-  pipe(child.stdout, 'out')
+  if (mode === 'lines') pipe(child.stdout, 'out')
   pipe(child.stderr, 'err')
+
   child.on('close', code => { if (!spawnFailed) handlers.onExit(code) })
 
   return {
     child,
     pid: child.pid,
+    stdout: mode === 'pipe' ? (child.stdout as Readable | null) : null,
     stop: () => { try { child.kill() } catch { /* already gone */ } }
   }
 }

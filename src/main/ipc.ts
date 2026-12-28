@@ -1,23 +1,23 @@
-import { ipcMain, Notification, BrowserWindow, app } from 'electron'
+import { ipcMain, Notification, app } from 'electron'
+import { writeFileSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import type { AppSettings, DeviceInfo, Profile, SessionStatus, StreamSettings } from '../shared/types'
 import { DeviceWatcher } from './core/deviceWatcher'
 import { PermissionBroker, explainDevice } from './core/permissionBroker'
-import { ScrcpyRunner } from './core/scrcpyRunner'
-import { StreamRunner } from './core/streamRunner'
+import { MirrorSuite } from './core/mirrorSuite'
 import { SettingsStore, SecretStore } from './core/settings'
 import { probeEncoders } from './core/ffmpegProbe'
 import { listV4l2Devices } from './core/v4l2'
-import { listDshowDevices, pickVirtualCam, pickLoopbackAudio } from './core/sinks'
+import { listDshowDevices } from './core/sinks'
 import { collectDiagnostics } from './core/diagnostics'
 
 export interface Ctx {
-  getWindow: () => BrowserWindow | null
+  getWindow: () => Electron.BrowserWindow | null
   settings: SettingsStore
   secrets: SecretStore
   watcher: DeviceWatcher
   broker: PermissionBroker
-  scrcpy: ScrcpyRunner
-  stream: StreamRunner
+  suite: MirrorSuite
   state: {
     selectedSerial?: string
     encoder: string
@@ -38,25 +38,21 @@ export function registerIpc(ctx: Ctx): void {
     ctx.getWindow()?.webContents.send(channel, ...args)
   }
   const log = (line: string, source: string) => {
-    ctx.state.logs.push({ t: Date.now(), source, line })
-    if (ctx.state.logs.length > 800) ctx.state.logs.splice(0, 200)
-    send('log:line', { t: Date.now(), source, line })
+    const entry = { t: Date.now(), source, line }
+    ctx.state.logs.push(entry)
+    if (ctx.state.logs.length > 800) ctx.state.logs.splice(0, 300)
+    send('log:line', entry)
   }
 
-  // wire runners into the UI once
-  ctx.scrcpy = new ScrcpyRunner({
-    getScrcpyPath: () => ctx.settings.get().scrcpyPath,
-    onStatus: s => { ctx.state.status = { ...ctx.state.status, ...s }; send('session:status', ctx.state.status) },
-    onLog: (line, source) => log(line, source)
-  })
-  ctx.scrcpy.on('permission', (gate: string) => {
+  // ── preview: ffmpeg fMP4 bytes → renderer MediaSource ──────────────────────
+  ctx.suite.on('permission', () => {
     const d = ctx.watcher.devices().find(x => x.serial === ctx.state.selectedSerial)
     const rep = explainDevice(d)
     notify(rep.title, rep.detail)
     send('permission:changed', rep)
   })
 
-  // device events → UI + OS notification ("pemberitahuan perizinan" saat HP dicolok)
+  // ── device events → UI + OS notification ───────────────────────────────────
   ctx.watcher.on('error', (msg: string | null) => {
     ctx.state.adbError = msg ?? undefined
     if (msg) log(`[adb] ${msg}`, 'app')
@@ -69,7 +65,8 @@ export function registerIpc(ctx: Ctx): void {
     else notify('HP terdeteksi', explainDevice(d).title)
     if (ctx.settings.get().autoStartMirrorOnDevice && d.state === 'ready') {
       ctx.state.selectedSerial = d.serial
-      ctx.scrcpy.start(ctx.settings.activeProfile(), d.serial)
+      const r = ctx.suite.start(ctx.settings.activeProfile(), d.serial)
+      if (!r.ok) log(`[app] autostart gagal: ${r.message}`, 'app')
     }
   })
   ctx.watcher.on('state', (d: DeviceInfo, prev: string) => {
@@ -88,23 +85,23 @@ export function registerIpc(ctx: Ctx): void {
     if (d.mode === 'usb') notify('HP terputus', `${d.model ?? d.serial} keluar.`)
   })
 
+  // ── app ────────────────────────────────────────────────────────────────────
   ipcMain.handle('app:bootstrap', async () => {
     void ctx.watcher.tick()
     const enc = await probeEncoders(ctx.settings.get().ffmpegPath)
     ctx.state.encoder = enc.video
     ctx.state.encoderNote = enc.note
+    const s = ctx.settings.get()
     return {
-      settings: ctx.settings.get(),
+      settings: s,
       devices: ctx.watcher.devices(),
-      platforms: { servers: {}, },
       encoder: { video: enc.video, note: enc.note },
       status: ctx.state.status,
       logs: ctx.state.logs.slice(-200),
-      hasSecret: ctx.settings.get().stream.secretRef ? ctx.secrets.has(ctx.settings.get().stream.secretRef!) : false,
+      hasSecret: s.stream.secretRef ? ctx.secrets.has(s.stream.secretRef) : false,
       v4l2: process.platform === 'linux' ? listV4l2Devices() : [],
-      dshow: process.platform === 'win32'
-        ? (await listDshowDevices(ctx.settings.get().ffmpegPath))
-        : []
+      dshow: process.platform === 'win32' ? await listDshowDevices(s.ffmpegPath) : [],
+      platform: process.platform
     }
   })
 
@@ -131,53 +128,50 @@ export function registerIpc(ctx: Ctx): void {
   ipcMain.handle('permission:connect', (_e, hostPort: string) => ctx.broker.connect(hostPort))
 
   ipcMain.handle('settings:get', () => ctx.settings.get())
-
   ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => {
     const next = ctx.settings.save(patch)
     send('settings:changed', next)
     return next
   })
-
   ipcMain.handle('profile:save', (_e, p: Profile) => ctx.settings.upsertProfile(p))
-
   ipcMain.handle('profile:delete', (_e, id: string) => ctx.settings.deleteProfile(id))
 
+  // ── mirror + preview ───────────────────────────────────────────────────────
   ipcMain.handle('session:start', (_e, profile: Profile, serial?: string) => {
     const s = serial ?? ctx.state.selectedSerial ?? ctx.watcher.devices().find(d => d.state === 'ready')?.serial
-    ctx.scrcpy.start(profile, s)
-    return ctx.state.status
+    const r = ctx.suite.start(profile, s)
+    return { ...r, status: ctx.suite.getStatus() }
   })
-
-  ipcMain.handle('session:stop', () => { ctx.scrcpy.stop(); return ctx.state.status })
+  ipcMain.handle('session:stop', () => { ctx.suite.stop(); return ctx.suite.getStatus() })
   ipcMain.handle('session:restart', (_e, profile: Profile, serial?: string) => {
-    ctx.scrcpy.restart(profile, serial ?? ctx.state.selectedSerial)
-    return ctx.state.status
+    const r = ctx.suite.start(profile, serial ?? ctx.state.selectedSerial)
+    return { ...r, status: ctx.suite.getStatus() }
   })
-  ipcMain.handle('session:command', () => ctx.scrcpy.getArgs())
+  ipcMain.handle('session:status', () => ctx.suite.getStatus())
+  ipcMain.handle('preview:state', () => ({
+    bytes: ctx.suite.previewByteCount,
+    running: ctx.suite.isRunning
+  }))
 
-  ipcMain.handle('stream:start', async (_e, profile: Profile, settings: StreamSettings) => {
-    const key = settings.secretRef ? ctx.secrets.get(settings.secretRef) : null
-    if (!key) return { ok: false, message: 'Stream key belum disimpan.' }
-
-    const platform = process.platform
-    let input
-    if (platform === 'linux') {
-      const sink = profile.behavior.v4l2Sink ?? '/dev/video2'
-      input = { driver: 'v4l2' as const, device: sink }
-    } else if (platform === 'win32') {
-      const names = await listDshowDevices(ctx.settings.get().ffmpegPath)
-      const cam = pickVirtualCam(names)
-      if (!cam) return { ok: false, message: 'OBS Virtual Camera tidak ditemukan. Pasang OBS lalu aktifkan virtual camera.' }
-      input = { driver: 'dshow' as const, device: cam, audioDevice: pickLoopbackAudio(names) ?? undefined }
-    } else {
-      input = { driver: 'gdigrab' as const, device: 'desktop' }
+  // ── stream ─────────────────────────────────────────────────────────────────
+  const streamStatus = () => {
+    const s = ctx.settings.get().stream
+    return {
+      state: ctx.state.status.stream,
+      message: ctx.state.status.message,
+      reconnects: ctx.state.status.reconnects ?? 0,
+      mask: s.secretRef ? ctx.secrets.maskedTail(s.secretRef) : null
     }
-    ctx.stream.start(input, settings, key, profile.video.fps)
-    return { ok: true }
+  }
+
+  ipcMain.handle('stream:start', async (_e, settings: StreamSettings) => {
+    const key = settings.secretRef ? ctx.secrets.get(settings.secretRef) : null
+    if (!key) return { ok: false, message: 'Stream key belum disimpan. Buka tab Output dan simpan key dulu.' }
+    const r = ctx.suite.goLive(settings, key)
+    return { ...r, status: streamStatus() }
   })
-
-  ipcMain.handle('stream:stop', () => { ctx.stream.stop(); return true })
-
+  ipcMain.handle('stream:stop', () => { ctx.suite.stopStream(); return true })
+  ipcMain.handle('stream:status', () => streamStatus())
   ipcMain.handle('stream:setKey', (_e, key: string) => {
     const ref = 'stream.default'
     ctx.secrets.set(ref, key.trim())
@@ -186,11 +180,7 @@ export function registerIpc(ctx: Ctx): void {
     return { ok: true, mask: ctx.secrets.maskedTail(ref) }
   })
 
-  ipcMain.handle('stream:status', () => ({
-    ...ctx.state.status,
-    mask: ctx.settings.get().stream.secretRef ? ctx.secrets.maskedTail(ctx.settings.get().stream.secretRef!) : null
-  }))
-
+  // ── misc ───────────────────────────────────────────────────────────────────
   ipcMain.handle('record:pick', async () => {
     const { dialog } = await import('electron')
     const r = await dialog.showSaveDialog({
@@ -202,8 +192,17 @@ export function registerIpc(ctx: Ctx): void {
   })
 
   ipcMain.handle('encoder:probe', () => probeEncoders(ctx.settings.get().ffmpegPath))
-
   ipcMain.handle('logs:clear', () => { ctx.state.logs = []; return true })
+  ipcMain.handle('logs:save', () => {
+    try {
+      const dir = app.getPath('userData')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, `mirrorcast-${Date.now()}.log`)
+      writeFileSync(file, ctx.state.logs.map(l => `${new Date(l.t).toISOString()} ${l.source} ${l.line}`).join('\n'))
+      send('logs:saved', file)
+      return file
+    } catch (err) { return `gagal menyimpan log: ${(err as Error).message}` }
+  })
 
   ipcMain.handle('diag:run', async () => {
     const s = ctx.settings.get()
@@ -211,7 +210,6 @@ export function registerIpc(ctx: Ctx): void {
     log(`[diag] ${report.summary}`, 'app')
     return report
   })
-
   ipcMain.handle('diag:openLogs', async () => {
     const { shell } = await import('electron')
     const dir = app.getPath('userData')
@@ -220,32 +218,8 @@ export function registerIpc(ctx: Ctx): void {
   })
 
   ipcMain.handle('app:version', () => app.getVersion())
-
   ipcMain.handle('log:renderer', (_e, source: string, line: string) => {
     log(`[renderer/${source}] ${line}`, 'app')
     return true
   })
-
-  ipcMain.handle('preview:attach', async (_e, title: string) => {
-    const w = ctx.getWindow()
-    if (!w) return { ok: false, message: 'window tidak ada' }
-    const { embedWindow } = await import('./core/embedder')
-    const res = await embedWindow({
-      parentHandle: w.getNativeWindowHandle(),
-      windowTitle: title
-    })
-    log(`[preview] ${res.message}`, 'app')
-    return res
-  })
-
-  ipcMain.handle('preview:detach', async () => {
-    const { detachWindow } = await import('./core/embedder')
-    return detachWindow()
-  })
-
-  ipcMain.handle('preview:info', async () => {
-    const { embedderInfo } = await import('./core/embedder')
-    return embedderInfo()
-  })
 }
-
